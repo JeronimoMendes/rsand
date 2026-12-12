@@ -12,15 +12,17 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/JeronimoMendes/rsand/protocol"
 )
 
 type Transport interface {
 	// Control opens a stream that carries JSON-RPC control calls.
 	Control(ctx context.Context) (io.ReadWriteCloser, error)
-	// Dial opens a stream of raw bytes to port on the Sandbox's interface.
+	// Dial opens a stream of raw bytes to a port on the Sandbox's interface.
 	// The returned stream supports CloseWrite; Close reports why the Server
 	// ended the stream, if it failed.
-	Dial(ctx context.Context, sandbox string, port int) (io.ReadWriteCloser, error)
+	Dial(ctx context.Context, target protocol.DialParams) (io.ReadWriteCloser, error)
 	// Attach returns the command that carries an attach stream with args.
 	// With tty, the stream is a terminal and the command expects one.
 	Attach(ctx context.Context, tty bool, args ...string) *exec.Cmd
@@ -28,7 +30,7 @@ type Transport interface {
 
 // SSH reaches the Server through an ~/.ssh/config alias or hostname.
 func SSH(host string) Transport {
-	return sshTransport{command{argv: []string{"ssh", "-T", "-e", "none", host, "rsand-server"}}, host}
+	return sshTransport{command{argv: []string{"ssh", "-T", "-e", "none", host, "rsand-server"}, remoteShell: true}, host}
 }
 
 type sshTransport struct {
@@ -54,7 +56,10 @@ func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + 
 // local process, e.g. in tests.
 func LocalExec(argv ...string) Transport { return command{argv: argv} }
 
-type command struct{ argv []string }
+type command struct {
+	argv        []string
+	remoteShell bool
+}
 
 func (c command) Control(ctx context.Context) (io.ReadWriteCloser, error) {
 	return c.start(ctx, os.Stderr, "--stdio")
@@ -65,13 +70,30 @@ func (c command) Attach(ctx context.Context, _ bool, args ...string) *exec.Cmd {
 }
 
 func (c command) cmd(ctx context.Context, args ...string) *exec.Cmd {
-	argv := append(append([]string{}, c.argv...), args...)
+	argv := append([]string{}, c.argv...)
+	for _, arg := range args {
+		if c.remoteShell {
+			arg = quote(arg)
+		}
+		argv = append(argv, arg)
+	}
 	return exec.CommandContext(ctx, argv[0], argv[1:]...)
 }
 
-func (c command) Dial(ctx context.Context, sandbox string, port int) (io.ReadWriteCloser, error) {
+func (c command) Dial(ctx context.Context, target protocol.DialParams) (io.ReadWriteCloser, error) {
+	args := []string{"dial"}
+	if target.Service != "" {
+		args = append(args, "--service="+target.Service)
+	}
+	if strings.HasPrefix(target.Sandbox, "-") {
+		args = append(args, "--")
+	}
+	args = append(args, target.Sandbox)
+	if target.Service == "" || target.Port != 0 {
+		args = append(args, strconv.Itoa(target.Port))
+	}
 	var stderr bytes.Buffer
-	p, err := c.start(ctx, &stderr, "dial", sandbox, strconv.Itoa(port))
+	p, err := c.start(ctx, &stderr, args...)
 	if err != nil {
 		return nil, err
 	}

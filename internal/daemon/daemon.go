@@ -12,6 +12,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -43,6 +44,9 @@ type Backend interface {
 	// DialSandbox connects to port on the Sandbox's interface, resolving
 	// its address now. Failures a User can act on are *protocol.Error.
 	DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error)
+	// ListServices returns the Sandbox's services with published TCP ports,
+	// each port once per service and in ascending order.
+	ListServices(ctx context.Context, owner, name string) ([]protocol.Service, error)
 
 	// ListSessions lists a running Sandbox's Sessions.
 	ListSessions(ctx context.Context, owner, sandbox string) ([]protocol.Session, error)
@@ -243,6 +247,26 @@ func (d *Daemon) call(ctx context.Context, user, method string, params json.RawM
 			sessions = []protocol.Session{}
 		}
 		return protocol.SessionListResult{Sessions: sessions}, err
+	case protocol.MethodServiceList:
+		var p protocol.SandboxRef
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		services, err := d.listServices(ctx, user, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		if services == nil {
+			services = []protocol.Service{}
+		}
+		return protocol.ServiceListResult{Services: services}, nil
 	}
 	return nil, &protocol.Error{Code: protocol.CodeMethodNotFound, Message: "unknown method " + method}
+}
+
+func (d *Daemon) listServices(ctx context.Context, user, sandbox string) ([]protocol.Service, error) {
+	if !slices.Contains(d.cfg.Capabilities, protocol.CapServices) {
+		return nil, protocol.NewError(protocol.ErrUnsupported, "this Server doesn't support services")
+	}
+	return d.backend.ListServices(ctx, user, sandbox)
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/JeronimoMendes/rsand/internal/backend/docker"
 	"github.com/JeronimoMendes/rsand/internal/daemon"
 	"github.com/JeronimoMendes/rsand/internal/serverconfig"
+	"github.com/JeronimoMendes/rsand/protocol"
 )
 
 func RsandServerd(args []string, stdout, stderr io.Writer) int {
@@ -56,6 +57,7 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 		d := daemon.New(daemon.Config{
 			Name:              *name,
 			Group:             *group,
+			Capabilities:      []protocol.Capability{protocol.CapServices},
 			Limits:            cfg.Limits,
 			AllowedRegistries: cfg.AllowedRegistries,
 			Logger:            log,

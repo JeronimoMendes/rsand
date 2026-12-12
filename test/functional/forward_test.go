@@ -32,7 +32,7 @@ func TestForwardCarriesConcurrentConnectionsToASandboxPort(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
-	go func() { _ = client.Forward(ctx, tr, ln, "web", port, nil) }()
+	go func() { _ = client.Forward(ctx, tr, ln, protocol.DialParams{Sandbox: "web", Port: port}, nil) }()
 
 	var wg sync.WaitGroup
 	for i := range 5 {
@@ -52,7 +52,7 @@ func TestForwardCarriesConcurrentConnectionsToASandboxPort(t *testing.T) {
 	}
 	wg.Wait()
 
-	conn, err := tr.Dial(ctx, "nope", port)
+	conn, err := tr.Dial(ctx, protocol.DialParams{Sandbox: "nope", Port: port})
 	if err != nil {
 		t.Fatal(err)
 	}
