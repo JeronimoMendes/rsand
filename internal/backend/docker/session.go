@@ -107,9 +107,10 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 		term = "xterm-256color"
 	}
 	size := client.ConsoleSize{Height: uint(tty.Size.Rows), Width: uint(tty.Size.Cols)}
-	// Docker leaves the exec's PTY open when its stream closes. Queue a
-	// detach on this tmux client alone, released when the stream ends.
+	// Docker leaves the exec's PTY open when its stream closes. Wait in the
+	// background so tmux can still process the client's keystrokes.
 	channel := "rsand-detach-" + rand.Text()
+	wait := "exec " + strings.Join(tmuxCmd("wait-for", channel), " ")
 	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User:         sandboxUser,
 		TTY:          true,
@@ -118,7 +119,7 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 		AttachStderr: true,
 		ConsoleSize:  size,
 		Env:          append([]string{"TERM=" + term}, sessionEnv...),
-		Cmd:          tmuxCmd("attach-session", "-t", "="+session, ";", "wait-for", channel, ";", "detach-client"),
+		Cmd:          tmuxCmd("attach-session", "-t", "="+session, ";", "if-shell", "-b", wait, "detach-client"),
 	})
 	if err != nil {
 		return err
@@ -148,11 +149,10 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 		_, err := io.Copy(tty.Out, att.Reader)
 		output <- err
 	}()
+	ended := false
 	select {
 	case err = <-output:
-		if err == nil {
-			return nil
-		}
+		ended = err == nil
 	case err = <-input:
 	case <-ctx.Done():
 		err = ctx.Err()
@@ -160,6 +160,9 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	_, detachErr := b.tmux(cleanup, id, "wait-for", "-S", channel)
+	if ended {
+		return nil
+	}
 	return errors.Join(err, detachErr)
 }
 
