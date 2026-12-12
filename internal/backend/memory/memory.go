@@ -3,6 +3,7 @@ package memory
 
 import (
 	"context"
+	"net"
 	"slices"
 	"strconv"
 	"sync"
@@ -92,6 +93,15 @@ func (b *Backend) AllSandboxes(context.Context) ([]protocol.Sandbox, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.sandboxes), nil
+}
+
+// DialSandbox treats the Host's loopback as every Sandbox's interface.
+func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error) {
+	if _, err := b.GetSandbox(ctx, owner, name); err != nil {
+		return nil, err
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 }
 
 func (b *Backend) find(name string) int {

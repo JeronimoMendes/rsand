@@ -3,10 +3,13 @@
 package daemon
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -36,6 +39,9 @@ type Backend interface {
 	ExtendSandbox(ctx context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error)
 	// AllSandboxes lists every User's Sandboxes, for rebuilding state on start.
 	AllSandboxes(ctx context.Context) ([]protocol.Sandbox, error)
+	// DialSandbox connects to port on the Sandbox's interface, resolving
+	// its address now. Failures a User can act on are *protocol.Error.
+	DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error)
 }
 
 // SandboxSpec is everything the Server decided about a new Sandbox.
@@ -112,8 +118,15 @@ func (d *Daemon) serveConn(ctx context.Context, conn *net.UnixConn) {
 		_ = jsonrpc.Serve(ctx, conn, func(context.Context, string, json.RawMessage) (any, error) { return nil, reject })
 		return
 	}
+	r := bufio.NewReader(conn)
+	first, _ := r.ReadBytes('\n')
+	var req protocol.Request
+	if json.Unmarshal(first, &req) == nil && req.Method == protocol.StreamDial {
+		d.dial(ctx, stream{r, conn}, req, u.Username, log)
+		return
+	}
 	log.Info("connected")
-	if err := jsonrpc.Serve(ctx, conn, d.handler(u.Username, log)); err != nil {
+	if err := jsonrpc.Serve(ctx, stream{io.MultiReader(bytes.NewReader(first), r), conn}, d.handler(u.Username, log)); err != nil {
 		log.Error("connection", "err", err)
 	}
 }
