@@ -23,6 +23,10 @@ run = "go build -o bin/ ./cmd/..."
 description = "Create, start and provision the Lima test Host, reachable as `ssh lima-rsand`"
 run = "test/vm/up.sh"
 
+[tasks."host:deploy"]
+description = "Build the Server and run rsand-serverd on the test Host (stopgap until `rsand-server install`)"
+run = "test/host/deploy.sh"
+
 [tasks."vm:down"]
 run = "limactl stop rsand"
 

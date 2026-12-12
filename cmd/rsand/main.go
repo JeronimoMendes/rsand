@@ -7,5 +7,5 @@ import (
 )
 
 func main() {
-	os.Exit(cli.Run("rsand", os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(cli.Rsand(os.Args[1:], os.Stdout, os.Stderr))
 }

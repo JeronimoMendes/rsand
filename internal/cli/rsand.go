@@ -1,0 +1,55 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/JeronimoMendes/rsand/internal/client"
+	"github.com/JeronimoMendes/rsand/internal/transport"
+)
+
+func Rsand(args []string, stdout, stderr io.Writer) int {
+	root := newRoot("rsand", "Remote Sandboxes for coding Agents")
+	var server string
+	root.PersistentFlags().StringVar(&server, "server", "", "the Server to use (an ~/.ssh/config alias)")
+
+	connect := func(cmd *cobra.Command) (*client.Client, error) {
+		if server == "" {
+			return nil, errors.New("no Server given: pass --server <ssh-alias>")
+		}
+		return client.Connect(cmd.Context(), transport.SSH(server))
+	}
+
+	root.AddCommand(&cobra.Command{
+		Use:   "list",
+		Short: "List your Sandboxes",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := connect(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = c.Close() }()
+			sandboxes, err := c.ListSandboxes(cmd.Context())
+			if err != nil {
+				return err
+			}
+			if len(sandboxes) == 0 {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "No Sandboxes.")
+				return nil
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+			_, _ = fmt.Fprintln(w, "NAME\tSTATUS\tEXPIRES IN")
+			for _, s := range sandboxes {
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", s.Name, s.Status, time.Until(s.ExpiresAt).Round(time.Minute))
+			}
+			return w.Flush()
+		},
+	})
+	return execute(root, args, stdout, stderr)
+}

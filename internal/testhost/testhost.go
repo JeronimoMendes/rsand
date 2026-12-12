@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -14,8 +15,11 @@ import (
 
 const defaultHost = "lima-rsand"
 
+// Outsider is an account on the Host outside the rsand group.
+const Outsider = "rsand-outsider"
+
 // Main holds a machine-wide lock for the whole test binary, so parallel
-// worktrees sharing one Host take turns.
+// worktrees sharing one Host take turns, and deploys this tree's Server to it.
 func Main(m *testing.M) int {
 	lock, err := os.OpenFile(filepath.Join(os.TempDir(), "rsand-integration.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
@@ -25,6 +29,13 @@ func Main(m *testing.M) int {
 	defer func() { _ = lock.Close() }()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_, file, _, _ := runtime.Caller(0)
+	deploy := exec.Command(filepath.Join(filepath.Dir(file), "../../test/host/deploy.sh"))
+	deploy.Stdout, deploy.Stderr = os.Stderr, os.Stderr
+	if err := deploy.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "deploy:", err)
 		return 1
 	}
 	return m.Run()

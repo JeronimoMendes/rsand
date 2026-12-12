@@ -9,7 +9,7 @@ import (
 
 func TestBinariesPrintVersion(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"rsand", "rsand-server"} {
+	for _, name := range []string{"rsand", "rsand-server", "rsand-serverd"} {
 		t.Run(name, func(t *testing.T) {
 			bin := filepath.Join(dir, name)
 			ldflags := "-X github.com/JeronimoMendes/rsand/internal/version.Version=1.2.3"

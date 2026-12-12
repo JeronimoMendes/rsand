@@ -21,6 +21,14 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
 - `RSAND_TEST_HOST` points the tests at another SSH alias (default `lima-rsand`).
 - Provisioning (`test/host/provision.sh`) is a stopgap until
   `rsand-server install` replaces it.
+- Integration tests first deploy this tree's Server (`test/host/deploy.sh`,
+  also `mise run host:deploy`): it installs `rsand-server` and `rsand-serverd`
+  in `/usr/local/bin`, runs the daemon as the `rsand-serverd` systemd unit,
+  adds the SSH login to the `rsand` group and creates `rsand-outsider`, an
+  account outside it. Daemon logs: `ssh lima-rsand journalctl -u rsand-serverd`.
+- Functional tests (`test/functional`) run the daemon in-process with the
+  in-memory Backend and reach it over the local-exec transport, with no SSH or
+  Docker.
 
 ## CI
 
