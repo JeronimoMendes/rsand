@@ -1,17 +1,18 @@
 package cli
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
-	"os/signal"
-	"syscall"
+	"strconv"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
 
-	"github.com/JeronimoMendes/rsand/internal/stream"
+	"github.com/JeronimoMendes/rsand/internal/splice"
+	"github.com/JeronimoMendes/rsand/protocol"
 )
 
 func RsandServer(args []string, stdout, stderr io.Writer) int {
@@ -21,43 +22,29 @@ func RsandServer(args []string, stdout, stderr io.Writer) int {
 		if !*stdio {
 			return cmd.Usage()
 		}
-		conn, err := dial()
+		conn, err := daemonConn()
 		if err != nil {
 			return err
 		}
-		defer func() { _ = conn.Close() }()
-		go func() {
-			_, _ = io.Copy(conn, os.Stdin)
-			_ = conn.CloseWrite()
-		}()
-		_, err = io.Copy(stdout, conn)
-		return err
+		return splice.Splice(stdioStream{os.Stdin, stdout}, conn)
 	}
-
-	var history bool
-	attach := &cobra.Command{
-		Use:   "attach <sandbox> [<session> | -- <cmd>...]",
-		Short: "Carry a Session's terminal between this SSH session and the daemon",
-		Args:  cobra.MinimumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			p := stream.AttachParams{Sandbox: args[0], History: history, Term: os.Getenv("TERM")}
-			switch dash := cmd.ArgsLenAtDash(); {
-			case dash == 1:
-				p.Command = args[1:]
-			case dash < 0 && len(args) == 2:
-				p.Session = args[1]
-			case len(args) > 1:
-				return errors.New("want <sandbox> [<session> | -- <cmd>...]")
+	root.AddCommand(&cobra.Command{
+		Use:   "dial <sandbox> <port>",
+		Short: "Carry raw bytes between stdin/stdout and a port in a Sandbox",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			port, err := strconv.Atoi(args[1])
+			if err != nil {
+				return errors.New("the port must be a number")
 			}
-			return bridgeAttach(p, stdout)
+			return dial(stdioStream{os.Stdin, stdout}, protocol.DialParams{Sandbox: args[0], Port: port})
 		},
-	}
-	attach.Flags().BoolVar(&history, "history", false, "print the Session's scrollback instead of attaching")
-	root.AddCommand(attach)
+	})
+	root.AddCommand(bridgeAttachCmd(stdout))
 	return execute(root, args, stdout, stderr)
 }
 
-func dial() (*net.UnixConn, error) {
+func daemonConn() (*net.UnixConn, error) {
 	conn, err := net.Dial("unix", socketPath())
 	if err != nil {
 		return nil, errors.New("can't reach the rsand daemon: is rsand-serverd running?")
@@ -65,51 +52,46 @@ func dial() (*net.UnixConn, error) {
 	return conn.(*net.UnixConn), nil
 }
 
-// bridgeAttach carries the SSH session's terminal to a Session.
-func bridgeAttach(p stream.AttachParams, stdout io.Writer) error {
-	conn, err := dial()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-	fd := int(os.Stdin.Fd())
-	tty := term.IsTerminal(fd)
-	if tty {
-		if cols, rows, err := term.GetSize(fd); err == nil {
-			p.Size = stream.Size{Rows: uint16(rows), Cols: uint16(cols)}
-		}
-	}
-	_, out, err := stream.Open(conn, p)
-	if err != nil {
-		return err
-	}
-	if !p.History {
-		if tty {
-			// sshd's terminal is cooked: it would echo, buffer lines and turn ^C into SIGINT.
-			old, err := term.MakeRaw(fd)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = term.Restore(fd, old) }()
-		}
-		in := stream.NewInput(conn)
-		if tty {
-			winch := make(chan os.Signal, 1)
-			signal.Notify(winch, syscall.SIGWINCH)
-			defer signal.Stop(winch)
-			go func() {
-				for range winch {
-					if cols, rows, err := term.GetSize(fd); err == nil {
-						_ = in.Resize(stream.Size{Rows: uint16(rows), Cols: uint16(cols)})
-					}
-				}
-			}()
-		}
-		go func() {
-			_, _ = io.Copy(in, os.Stdin)
-			_ = conn.CloseWrite()
-		}()
-	}
-	_, err = io.Copy(stdout, out)
-	return err
+type stdioStream struct {
+	io.Reader
+	io.Writer
 }
+
+func (stdioStream) Close() error { return nil }
+
+func dial(local io.ReadWriteCloser, p protocol.DialParams) error {
+	conn, err := daemonConn()
+	if err != nil {
+		return err
+	}
+	params, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	req := protocol.Request{JSONRPC: protocol.JSONRPCVersion, ID: json.RawMessage("1"), Method: protocol.StreamDial, Params: params}
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	r := bufio.NewReader(conn)
+	line, err := r.ReadBytes('\n')
+	var resp protocol.Response
+	if err == nil {
+		err = json.Unmarshal(line, &resp)
+	}
+	if err == nil && resp.Error != nil {
+		err = resp.Error
+	}
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	return splice.Splice(local, daemonStream{r, conn})
+}
+
+type daemonStream struct {
+	io.Reader
+	*net.UnixConn
+}
+
+func (s daemonStream) Read(p []byte) (int, error) { return s.Reader.Read(p) }

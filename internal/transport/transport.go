@@ -3,29 +3,37 @@
 package transport
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
 type Transport interface {
 	// Control opens a stream that carries JSON-RPC control calls.
 	Control(ctx context.Context) (io.ReadWriteCloser, error)
+	// Dial opens a stream of raw bytes to port on the Sandbox's interface.
+	// The returned stream supports CloseWrite; Close reports why the Server
+	// ended the stream, if it failed.
+	Dial(ctx context.Context, sandbox string, port int) (io.ReadWriteCloser, error)
 	// Attach returns the command that carries an attach stream with args.
 	// With tty, the stream is a terminal and the command expects one.
 	Attach(ctx context.Context, tty bool, args ...string) *exec.Cmd
 }
 
 // SSH reaches the Server through an ~/.ssh/config alias or hostname.
-func SSH(host string) Transport { return sshTransport{host: host} }
+func SSH(host string) Transport {
+	return sshTransport{command{argv: []string{"ssh", "-T", "-e", "none", host, "rsand-server"}}, host}
+}
 
-type sshTransport struct{ host string }
-
-func (s sshTransport) Control(ctx context.Context) (io.ReadWriteCloser, error) {
-	return start(exec.CommandContext(ctx, "ssh", "-T", "-e", "none", s.host, "rsand-server", "--stdio"))
+type sshTransport struct {
+	command
+	host string
 }
 
 func (s sshTransport) Attach(ctx context.Context, tty bool, args ...string) *exec.Cmd {
@@ -42,14 +50,14 @@ func (s sshTransport) Attach(ctx context.Context, tty bool, args ...string) *exe
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// LocalExec runs the Server's bridge as a local process, e.g. in tests:
-// argv followed by --stdio or attach.
+// LocalExec runs the Server's bridge, argv followed by its arguments, as a
+// local process, e.g. in tests.
 func LocalExec(argv ...string) Transport { return command{argv: argv} }
 
 type command struct{ argv []string }
 
 func (c command) Control(ctx context.Context) (io.ReadWriteCloser, error) {
-	return start(c.cmd(ctx, "--stdio"))
+	return c.start(ctx, os.Stderr, "--stdio")
 }
 
 func (c command) Attach(ctx context.Context, _ bool, args ...string) *exec.Cmd {
@@ -61,8 +69,19 @@ func (c command) cmd(ctx context.Context, args ...string) *exec.Cmd {
 	return exec.CommandContext(ctx, argv[0], argv[1:]...)
 }
 
-func start(cmd *exec.Cmd) (io.ReadWriteCloser, error) {
-	cmd.Stderr = os.Stderr
+func (c command) Dial(ctx context.Context, sandbox string, port int) (io.ReadWriteCloser, error) {
+	var stderr bytes.Buffer
+	p, err := c.start(ctx, &stderr, "dial", sandbox, strconv.Itoa(port))
+	if err != nil {
+		return nil, err
+	}
+	p.stderr = &stderr
+	return p, nil
+}
+
+func (c command) start(ctx context.Context, stderr io.Writer, args ...string) (*process, error) {
+	cmd := c.cmd(ctx, args...)
+	cmd.Stderr = stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -81,9 +100,18 @@ type process struct {
 	cmd *exec.Cmd
 	io.WriteCloser
 	io.Reader
+	stderr *bytes.Buffer
 }
+
+func (p *process) CloseWrite() error { return p.WriteCloser.Close() }
 
 func (p *process) Close() error {
 	err := p.WriteCloser.Close()
-	return errors.Join(err, p.cmd.Wait())
+	if werr := p.cmd.Wait(); werr != nil {
+		if p.stderr != nil && p.stderr.Len() > 0 {
+			werr = fmt.Errorf("%s", strings.TrimSpace(p.stderr.String()))
+		}
+		err = errors.Join(err, werr)
+	}
+	return err
 }

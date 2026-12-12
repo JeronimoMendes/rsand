@@ -17,7 +17,7 @@ import (
 
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
 	"github.com/JeronimoMendes/rsand/internal/peercred"
-	"github.com/JeronimoMendes/rsand/internal/stream"
+	attachstream "github.com/JeronimoMendes/rsand/internal/stream"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
@@ -36,6 +36,9 @@ type Backend interface {
 	// KillSandbox destroys the Sandbox along with its workspace and inner
 	// Docker data.
 	KillSandbox(ctx context.Context, owner, name string) error
+	// DialSandbox connects to port on the Sandbox's interface, resolving
+	// its address now. Failures a User can act on are *protocol.Error.
+	DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error)
 
 	// ListSessions lists a running Sandbox's Sessions.
 	ListSessions(ctx context.Context, owner, sandbox string) ([]protocol.Session, error)
@@ -53,7 +56,7 @@ type SessionSpec struct {
 	Name string
 	// Command runs in the Session; empty means the Sandbox user's shell.
 	Command []string
-	Size    stream.Size
+	Size    attachstream.Size
 }
 
 // TTY is one client's terminal.
@@ -61,8 +64,8 @@ type TTY struct {
 	In     io.Reader
 	Out    io.Writer
 	Term   string
-	Size   stream.Size
-	Resize <-chan stream.Size
+	Size   attachstream.Size
+	Resize <-chan attachstream.Size
 }
 
 // SandboxSpec is everything the Server decided about a new Sandbox.
@@ -138,22 +141,24 @@ func (d *Daemon) serveConn(ctx context.Context, conn *net.UnixConn) {
 		_ = jsonrpc.Serve(ctx, conn, func(context.Context, string, json.RawMessage) (any, error) { return nil, reject })
 		return
 	}
-	log.Info("connected")
 	r := bufio.NewReader(conn)
 	first, err := r.ReadBytes('\n')
 	if err != nil {
 		return
 	}
 	var req protocol.Request
-	if json.Unmarshal(first, &req) == nil && req.Method == stream.MethodAttach {
-		d.attach(ctx, u.Username, log, conn, r, req)
-		return
+	if json.Unmarshal(first, &req) == nil {
+		switch req.Method {
+		case protocol.StreamDial:
+			d.dial(ctx, stream{r, conn}, req, u.Username, log)
+			return
+		case attachstream.MethodAttach:
+			d.attach(ctx, u.Username, log, conn, r, req)
+			return
+		}
 	}
-	rw := struct {
-		io.Reader
-		io.Writer
-	}{io.MultiReader(bytes.NewReader(first), r), conn}
-	if err := jsonrpc.Serve(ctx, rw, d.handler(u.Username, log)); err != nil {
+	log.Info("connected")
+	if err := jsonrpc.Serve(ctx, stream{io.MultiReader(bytes.NewReader(first), r), conn}, d.handler(u.Username, log)); err != nil {
 		log.Error("connection", "err", err)
 	}
 }

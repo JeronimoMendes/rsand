@@ -15,6 +15,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -425,6 +427,31 @@ func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {
 		return err
 	}
 	return b.destroy(ctx, name)
+}
+
+func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error) {
+	c, err := b.inspect(ctx, owner, name)
+	if err != nil {
+		return nil, err
+	}
+	var addr netip.Addr
+	if c.NetworkSettings != nil {
+		for _, n := range c.NetworkSettings.Networks {
+			if n != nil && n.IPAddress.IsValid() {
+				addr = n.IPAddress
+				break
+			}
+		}
+	}
+	if !addr.IsValid() {
+		return nil, protocol.NewError(protocol.ErrBusy, name+" isn't running")
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(addr, uint16(port)).String())
+	if err != nil {
+		return nil, protocol.NewError(protocol.ErrNotFound, fmt.Sprintf("nothing is listening on port %d in %s", port, name))
+	}
+	return conn, nil
 }
 
 // destroy stops and removes the Sandbox's container along with its

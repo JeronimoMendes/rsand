@@ -11,12 +11,12 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/JeronimoMendes/rsand/internal/stream"
+	attachstream "github.com/JeronimoMendes/rsand/internal/stream"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
 func (d *Daemon) attach(ctx context.Context, user string, log *slog.Logger, conn net.Conn, in io.Reader, req protocol.Request) {
-	var p stream.AttachParams
+	var p attachstream.AttachParams
 	s, err := protocol.Session{}, decode(req.Params, &p)
 	if err == nil {
 		s, err = d.openSession(ctx, user, p)
@@ -25,10 +25,10 @@ func (d *Daemon) attach(ctx context.Context, user string, log *slog.Logger, conn
 		if _, ok := errors.AsType[*protocol.Error](err); !ok {
 			log.Error("attach failed", "sandbox", p.Sandbox, "err", err)
 		}
-		_ = stream.Reply(conn, req.ID, s, err)
+		_ = attachstream.Reply(conn, req.ID, s, err)
 		return
 	}
-	if err := stream.Reply(conn, req.ID, s, nil); err != nil {
+	if err := attachstream.Reply(conn, req.ID, s, nil); err != nil {
 		return
 	}
 	if p.History {
@@ -41,11 +41,11 @@ func (d *Daemon) attach(ctx context.Context, user string, log *slog.Logger, conn
 	log.Info("attach", "sandbox", p.Sandbox, "session", s.Name)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	resize := make(chan stream.Size, 1)
+	resize := make(chan attachstream.Size, 1)
 	input, inputW := io.Pipe()
 	defer func() { _ = input.Close() }()
 	go func() {
-		err := stream.ReadInput(in, inputW, func(size stream.Size) {
+		err := attachstream.ReadInput(in, inputW, func(size attachstream.Size) {
 			select {
 			case resize <- size:
 			case <-ctx.Done():
@@ -61,7 +61,7 @@ func (d *Daemon) attach(ctx context.Context, user string, log *slog.Logger, conn
 }
 
 // openSession finds the Session p joins, starting it first if p names none.
-func (d *Daemon) openSession(ctx context.Context, user string, p stream.AttachParams) (protocol.Session, error) {
+func (d *Daemon) openSession(ctx context.Context, user string, p attachstream.AttachParams) (protocol.Session, error) {
 	if p.History && p.Session == "" {
 		return protocol.Session{}, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "history needs a Session"}
 	}

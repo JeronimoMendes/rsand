@@ -31,8 +31,12 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 		}
 		return cfg, transport.SSH(srv.Host), nil
 	}
-	connect := func(cmd *cobra.Command) (*client.Client, error) {
+	serverTransport := func() (transport.Transport, error) {
 		_, t, err := resolve()
+		return t, err
+	}
+	connect := func(cmd *cobra.Command) (*client.Client, error) {
+		t, err := serverTransport()
 		if err != nil {
 			return nil, err
 		}
@@ -77,7 +81,7 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 			return w.Flush()
 		},
 	})
-	root.AddCommand(createCmd(connect, attach), killCmd(connect), attachCmd(connect, attach))
+	root.AddCommand(createCmd(connect, attach), killCmd(connect), attachCmd(connect, attach), forwardCmd(serverTransport))
 	return execute(root, args, stdout, stderr)
 }
 

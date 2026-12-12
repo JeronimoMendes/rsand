@@ -16,6 +16,10 @@ const (
 	MethodSandboxKill   = "sandbox.kill"
 	MethodSessionList   = "session.list"
 
+	// StreamDial opens a dial stream: once the Server answers it, the
+	// connection carries raw bytes to a port on the Sandbox's interface.
+	StreamDial = "dial"
+
 	// NotifySandboxProgress is sent by the Server while sandbox.create runs.
 	NotifySandboxProgress = "sandbox.progress"
 )
@@ -113,6 +117,11 @@ type SandboxProgress struct {
 	Name    string        `json:"name"`
 	Status  SandboxStatus `json:"status"`
 	Message string        `json:"message,omitempty"`
+}
+
+type DialParams struct {
+	Sandbox string `json:"sandbox"`
+	Port    int    `json:"port"`
 }
 
 // SandboxRef names one of the caller's Sandboxes.
