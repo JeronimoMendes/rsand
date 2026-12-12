@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"text/tabwriter"
@@ -16,13 +15,18 @@ import (
 func Rsand(args []string, stdout, stderr io.Writer) int {
 	root := newRoot("rsand", "Remote Sandboxes for coding Agents")
 	var server string
-	root.PersistentFlags().StringVar(&server, "server", "", "the Server to use (an ~/.ssh/config alias)")
+	root.PersistentFlags().StringVar(&server, "server", "", "the Server to use (an rsand.yaml or ~/.ssh/config alias)")
 
 	connect := func(cmd *cobra.Command) (*client.Client, error) {
-		if server == "" {
-			return nil, errors.New("no Server given: pass --server <ssh-alias>")
+		cfg, err := loadConfig()
+		if err != nil {
+			return nil, err
 		}
-		return client.Connect(cmd.Context(), transport.SSH(server))
+		srv, err := cfg.Server(server)
+		if err != nil {
+			return nil, err
+		}
+		return client.Connect(cmd.Context(), transport.SSH(srv.Host))
 	}
 
 	root.AddCommand(&cobra.Command{

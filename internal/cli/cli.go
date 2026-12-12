@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/JeronimoMendes/rsand/internal/config"
 	"github.com/JeronimoMendes/rsand/internal/version"
 )
 
@@ -18,6 +19,18 @@ func socketPath() string {
 		return s
 	}
 	return defaultSocket
+}
+
+func loadConfig() (config.Config, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return config.Config{}, err
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return config.Config{}, err
+	}
+	return config.Load(home, wd)
 }
 
 func newRoot(name, short string) *cobra.Command {
