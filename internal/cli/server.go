@@ -2,15 +2,21 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"os"
+	"os/user"
 	"strconv"
+	"syscall"
 
 	"github.com/spf13/cobra"
 
+	"github.com/JeronimoMendes/rsand/internal/install"
+	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
 	"github.com/JeronimoMendes/rsand/internal/splice"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
@@ -22,12 +28,19 @@ func RsandServer(args []string, stdout, stderr io.Writer) int {
 		if !*stdio {
 			return cmd.Usage()
 		}
+		local := stdioStream{os.Stdin, stdout}
 		conn, err := daemonConn()
+		if protocol.CodeOf(err) == protocol.ErrForbidden {
+			return jsonrpc.Serve(cmd.Context(), local, func(context.Context, string, json.RawMessage) (any, error) {
+				return nil, err
+			})
+		}
 		if err != nil {
 			return err
 		}
-		return splice.Splice(stdioStream{os.Stdin, stdout}, conn)
+		return splice.Splice(local, conn)
 	}
+	root.AddCommand(installCmd(stdout))
 	root.AddCommand(&cobra.Command{
 		Use:   "dial <sandbox> <port>",
 		Short: "Carry raw bytes between stdin/stdout and a port in a Sandbox",
@@ -44,7 +57,17 @@ func RsandServer(args []string, stdout, stderr io.Writer) int {
 }
 
 func daemonConn() (*net.UnixConn, error) {
-	conn, err := net.Dial("unix", socketPath())
+	path := socketPath()
+	conn, err := net.Dial("unix", path)
+	if errors.Is(err, fs.ErrPermission) {
+		group := install.Group
+		if fi, err := os.Stat(path); err == nil {
+			if g, err := user.LookupGroupId(strconv.Itoa(int(fi.Sys().(*syscall.Stat_t).Gid))); err == nil {
+				group = g.Name
+			}
+		}
+		return nil, protocol.NewError(protocol.ErrForbidden, "not in the "+group+" group on this Server")
+	}
 	if err != nil {
 		return nil, errors.New("can't reach the rsand daemon: is rsand-serverd running?")
 	}

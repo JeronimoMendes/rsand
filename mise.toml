@@ -24,7 +24,7 @@ description = "Create, start and provision the Lima test Host, reachable as `ssh
 run = "test/vm/up.sh"
 
 [tasks."host:deploy"]
-description = "Build the Server and run rsand-serverd on the test Host (stopgap until `rsand-server install`)"
+description = "Build and install the Server on the test Host"
 run = "test/host/deploy.sh"
 
 [tasks."vm:down"]

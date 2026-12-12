@@ -90,7 +90,7 @@ func connectSSH(t *testing.T) *client.Client {
 func serverConfig(t *testing.T, yaml string) {
 	t.Helper()
 	restart := "sudo systemctl restart rsand-serverd && for i in $(seq 50); do [ -S /run/rsand/rsand.sock ] && exit 0; sleep 0.1; done; exit 1"
-	testhost.Run(t, "sh", "-c", "sudo mkdir -p /etc/rsand && sudo tee /etc/rsand/server.yaml >/dev/null <<'EOF'\n"+yaml+"\nEOF\n"+restart)
+	testhost.Run(t, "sh", "-c", "sudo install -m 0600 /dev/null /etc/rsand/server.yaml && sudo tee /etc/rsand/server.yaml >/dev/null <<'EOF'\n"+yaml+"\nEOF\n"+restart)
 	t.Cleanup(func() { testhost.Run(t, "sh", "-c", "sudo rm -f /etc/rsand/server.yaml && "+restart) })
 }
 
