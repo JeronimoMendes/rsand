@@ -44,12 +44,6 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 		if err := backend.Restart(ctx, log); err != nil {
 			return err
 		}
-		ln, err := listenForGroup(*socket, *group)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = ln.Close() }()
-		context.AfterFunc(ctx, func() { _ = ln.Close() })
 		d := daemon.New(daemon.Config{
 			Name:              *name,
 			Group:             *group,
@@ -60,6 +54,12 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 		if err := d.Restore(ctx); err != nil {
 			return err
 		}
+		ln, err := listenForGroup(*socket, *group)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = ln.Close() }()
+		context.AfterFunc(ctx, func() { _ = ln.Close() })
 		log.Info("listening", "socket", *socket, "server", *name)
 		err = d.Serve(ctx, ln)
 		if ctx.Err() != nil {

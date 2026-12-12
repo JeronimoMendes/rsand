@@ -16,7 +16,8 @@ import (
 func installCmd(stdout io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Set up this Ubuntu/Debian Host as an rsand Server (run as root)",
+		Short: "Set up this Ubuntu/Debian Host as an rsand Server",
+		Long:  "Run as root with the rsand-serverd binary next to rsand-server.",
 		Args:  cobra.NoArgs,
 	}
 	opts := install.Options{Out: stdout}

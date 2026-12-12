@@ -44,7 +44,7 @@ func TestInstallAndReinstall(t *testing.T) {
 	}
 
 	testhost.Run(t, "sudo", "rsand-server", "install")
-	got, err := connect(t.Context()).GetSandbox(t.Context(), sandbox.Name)
+	got, err := c.GetSandbox(t.Context(), sandbox.Name)
 	if err != nil || got.ID != sandbox.ID || got.Status != protocol.StatusRunning {
 		t.Fatalf("after reinstall, get = %+v, %v; want the same Sandbox running", got, err)
 	}
