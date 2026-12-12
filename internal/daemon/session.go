@@ -43,6 +43,7 @@ func (d *Daemon) attach(ctx context.Context, user string, log *slog.Logger, conn
 	defer cancel()
 	resize := make(chan stream.Size, 1)
 	input, inputW := io.Pipe()
+	defer func() { _ = input.Close() }()
 	go func() {
 		err := stream.ReadInput(in, inputW, func(size stream.Size) {
 			select {

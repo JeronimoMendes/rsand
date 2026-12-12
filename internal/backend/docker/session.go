@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"errors"
 	"io"
@@ -106,6 +107,9 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 		term = "xterm-256color"
 	}
 	size := client.ConsoleSize{Height: uint(tty.Size.Rows), Width: uint(tty.Size.Cols)}
+	// Docker leaves the exec's PTY open when its stream closes. Queue a
+	// detach on this tmux client alone, released when the stream ends.
+	channel := "rsand-detach-" + rand.Text()
 	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User:         sandboxUser,
 		TTY:          true,
@@ -114,7 +118,7 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 		AttachStderr: true,
 		ConsoleSize:  size,
 		Env:          append([]string{"TERM=" + term}, sessionEnv...),
-		Cmd:          tmuxCmd("attach-session", "-t", "="+session),
+		Cmd:          tmuxCmd("attach-session", "-t", "="+session, ";", "wait-for", channel, ";", "detach-client"),
 	})
 	if err != nil {
 		return err
@@ -135,12 +139,28 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 			}
 		}
 	}()
+	input, output := make(chan error, 1), make(chan error, 1)
 	go func() {
-		_, _ = io.Copy(att.Conn, tty.In)
-		att.Close()
+		_, err := io.Copy(att.Conn, tty.In)
+		input <- err
 	}()
-	_, err = io.Copy(tty.Out, att.Reader)
-	return err
+	go func() {
+		_, err := io.Copy(tty.Out, att.Reader)
+		output <- err
+	}()
+	select {
+	case err = <-output:
+		if err == nil {
+			return nil
+		}
+	case err = <-input:
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, detachErr := b.tmux(cleanup, id, "wait-for", "-S", channel)
+	return errors.Join(err, detachErr)
 }
 
 func (b *Backend) SessionHistory(ctx context.Context, owner, sandbox, session string, w io.Writer) error {

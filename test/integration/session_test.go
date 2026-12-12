@@ -32,30 +32,44 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 		return dir
 	}
 	customKey, defaultKey := project("detach_key: ctrl-g\n"), project("")
-	rsand := func(args ...string) string {
-		t.Helper()
+	run := func(args ...string) (string, error) {
 		cmd := exec.Command(bin, args...)
 		cmd.Dir, cmd.Env = defaultKey, append(os.Environ(), "RSAND_SERVER=")
 		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	listShows := func(want string) {
+		t.Helper()
+		var out string
+		for range 50 {
+			var err error
+			if out, err = run("list"); err == nil && strings.Contains(out, want) {
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+		t.Fatalf("list does not show %q:\n%s", want, out)
+	}
+	rsand := func(args ...string) string {
+		t.Helper()
+		out, err := run(args...)
 		if err != nil {
 			t.Fatalf("rsand %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
-		return string(out)
+		return out
 	}
 
 	a := startTerminal(t, customKey, bin, "create", "--", "bash")
 	name := a.waitFor(`Created ([a-z]+-[a-z]+),`)[1]
 	t.Cleanup(func() { _ = exec.Command(bin, "kill", name, "--server", testhost.Host()).Run() })
-	a.send("echo marker-$((6*7))\r")
+	a.send("marker=$((6*7)); echo marker-$marker\r")
 	a.waitFor(`marker-42`)
 
 	b := startTerminal(t, defaultKey, bin, "attach", name)
 	b.send("echo second-$((2*3))\r")
 	b.waitFor(`second-6`)
 	a.waitFor(`second-6`)
-	if out := rsand("list"); !strings.Contains(out, "bash (2 attached)") {
-		t.Fatalf("list does not show two clients on bash:\n%s", out)
-	}
+	listShows("bash (2 attached)")
 
 	// Ctrl-] reaches the Session when the configured detach key is Ctrl-G.
 	a.send("\x1dx\x15echo still-$((1+1))\r")
@@ -64,10 +78,8 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 	b.send("\x1d")
 	b.waitExit()
 	b.waitFor(`Detached\.`)
-	if out := rsand("list"); !strings.Contains(out, "bash (1 attached)") {
-		t.Fatalf("after b detached, list shows:\n%s", out)
-	}
-	a.send("echo after-$((5*5))\r")
+	listShows("bash (1 attached)")
+	a.send("for i in {1..50}; do echo line-$i; done; echo after-$((5*5))\r")
 	a.waitFor(`after-25`)
 
 	history := rsand("attach", name, "--history")
@@ -76,19 +88,25 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 	}
 
 	c := startTerminal(t, defaultKey, bin, "attach", name, "--", "bash")
-	c.send("echo third\r")
-	c.waitFor(`third`)
+	c.send("echo third-$((3*3))\r")
+	c.waitFor(`third-9`)
 	c.send("\x1d")
 	c.waitExit()
-	if out := rsand("list"); !strings.Contains(out, "bash-2 (0 attached)") {
-		t.Fatalf("a second bash Session is not named bash-2:\n%s", out)
-	}
+	listShows("bash-2 (0 attached)")
 
 	a.send("\x07")
 	a.waitExit()
-	if out := rsand("list"); !strings.Contains(out, "bash (0 attached)") {
-		t.Fatalf("bash stopped after its clients detached:\n%s", out)
-	}
+	a.waitFor(`Detached\.`)
+	listShows("bash (0 attached)")
+
+	d := startTerminal(t, defaultKey, bin, "attach", name)
+	d.waitFor(`Session`)
+	d.send("1\r")
+	d.waitFor(`after-25`)
+	d.send("echo rejoined-$marker\r")
+	d.waitFor(`rejoined-42`)
+	d.send("exit\r")
+	d.waitExit()
 }
 
 type terminal struct {
