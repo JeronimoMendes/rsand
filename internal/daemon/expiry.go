@@ -46,23 +46,14 @@ func (d *Daemon) extend(ctx context.Context, owner string, p protocol.SandboxExt
 	return s, nil
 }
 
-// Restore rebuilds the daemon's state from the Backend after a start:
-// Sandboxes past Expiry are destroyed, the rest are started and their
-// timers rescheduled. It returns once timers are set; starts run in the
-// background.
+// Restore reschedules every Sandbox's Expiry timer on daemon start; timers
+// of Sandboxes that expired while the daemon was down fire at once.
 func (d *Daemon) Restore(ctx context.Context) error {
 	all, err := d.backend.AllSandboxes(ctx)
 	if err != nil {
 		return err
 	}
 	for _, s := range all {
-		if s.ExpiresAt.After(time.Now()) {
-			go func() {
-				if err := d.backend.StartSandbox(context.WithoutCancel(ctx), s.Owner, s.Name); err != nil {
-					d.log.Error("start sandbox", "owner", s.Owner, "sandbox", s.Name, "err", err)
-				}
-			}()
-		}
 		d.timers.schedule(s, d.expire)
 	}
 	return nil

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
@@ -18,12 +19,13 @@ import (
 
 // Backend runs Sandboxes. Nothing it returns may reach a client except
 // through protocol records. Sandbox names are unique per Server: a Backend
-// returns name_taken for a name in use and not_found for a Sandbox the owner
-// doesn't have.
+// returns name_taken for a name in use, not_found for a name not in use and
+// forbidden for another User's Sandbox.
 type Backend interface {
 	// CreateSandbox returns once the Sandbox is running. Once the name is
 	// known to be free it reports creating, then booting, and any other
-	// progress in between, through progress.
+	// progress in between, through progress. If the boot hook fails it
+	// returns boot_failed and leaves the Sandbox alive.
 	CreateSandbox(ctx context.Context, spec SandboxSpec, progress Progress) (protocol.Sandbox, error)
 	ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error)
 	GetSandbox(ctx context.Context, owner, name string) (protocol.Sandbox, error)
@@ -34,15 +36,14 @@ type Backend interface {
 	ExtendSandbox(ctx context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error)
 	// AllSandboxes lists every User's Sandboxes, for rebuilding state on start.
 	AllSandboxes(ctx context.Context) ([]protocol.Sandbox, error)
-	// StartSandbox starts a stopped Sandbox and its inner dockerd; it does
-	// nothing to one already running.
-	StartSandbox(ctx context.Context, owner, name string) error
 }
 
 // SandboxSpec is everything the Server decided about a new Sandbox.
 type SandboxSpec struct {
-	Owner     string
-	Name      string
+	Owner string
+	Name  string
+	// Image is an outer image the Server allowed, or empty for the Base Image.
+	Image     string
 	ExpiresAt time.Time
 	Resources protocol.Resources
 }
@@ -54,7 +55,10 @@ type Config struct {
 	Group        string
 	Capabilities []protocol.Capability
 	Limits       protocol.Limits
-	Logger       *slog.Logger
+	// AllowedRegistries are the registries outer images may come from; nil
+	// allows any.
+	AllowedRegistries []string
+	Logger            *slog.Logger
 }
 
 type Daemon struct {
@@ -62,6 +66,9 @@ type Daemon struct {
 	backend Backend
 	log     *slog.Logger
 	timers  timers
+
+	mu       sync.Mutex
+	creating map[string]int // per owner, Sandboxes being created
 }
 
 func New(cfg Config, backend Backend) *Daemon {
@@ -72,7 +79,7 @@ func New(cfg Config, backend Backend) *Daemon {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Daemon{cfg: cfg, backend: backend, log: log}
+	return &Daemon{cfg: cfg, backend: backend, log: log, creating: map[string]int{}}
 }
 
 // Serve accepts connections on ln until it is closed.
@@ -116,12 +123,17 @@ func (d *Daemon) handler(user string, log *slog.Logger) jsonrpc.Handler {
 		log.Info("call", "method", method)
 		result, err := d.call(ctx, user, method, params)
 		if err != nil {
-			if _, ok := errors.AsType[*protocol.Error](err); !ok {
+			pe, ok := errors.AsType[*protocol.Error](err)
+			if !ok {
 				log.Error("call failed", "method", method, "err", err)
 				return nil, &protocol.Error{Code: protocol.CodeInternalError, Message: "internal Server error"}
 			}
+			if error(pe) != err {
+				log.Warn("call failed", "method", method, "err", err)
+			}
+			return nil, pe
 		}
-		return result, err
+		return result, nil
 	}
 }
 

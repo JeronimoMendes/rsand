@@ -103,6 +103,11 @@ type SandboxCreateParams struct {
 	// TTL is a Go duration ("8h"). The Server clamps it to max_ttl and uses
 	// default_ttl when it is empty.
 	TTL string `json:"ttl,omitempty"`
+	// Image is an outer image to start from instead of the Base Image.
+	Image string `json:"image,omitempty"`
+	// CPU and Memory default to the Server's caps.
+	CPU    int    `json:"cpu,omitempty"`
+	Memory string `json:"memory,omitempty"`
 	// RegistryAuth is reserved for later; v1 Servers ignore it.
 	RegistryAuth json.RawMessage `json:"registry_auth,omitempty"`
 }
