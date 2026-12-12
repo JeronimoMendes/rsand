@@ -23,7 +23,8 @@ import (
 type Backend interface {
 	// CreateSandbox returns once the Sandbox is running. Once the name is
 	// known to be free it reports creating, then booting, and any other
-	// progress in between, through progress.
+	// progress in between, through progress. If the boot hook fails it
+	// returns boot_failed and leaves the Sandbox alive.
 	CreateSandbox(ctx context.Context, spec SandboxSpec, progress Progress) (protocol.Sandbox, error)
 	ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error)
 	GetSandbox(ctx context.Context, owner, name string) (protocol.Sandbox, error)
