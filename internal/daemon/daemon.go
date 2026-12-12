@@ -30,6 +30,13 @@ type Backend interface {
 	// KillSandbox destroys the Sandbox along with its workspace and inner
 	// Docker data.
 	KillSandbox(ctx context.Context, owner, name string) error
+	// ExtendSandbox sets the Sandbox's Expiry.
+	ExtendSandbox(ctx context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error)
+	// AllSandboxes lists every User's Sandboxes, for rebuilding state on start.
+	AllSandboxes(ctx context.Context) ([]protocol.Sandbox, error)
+	// StartSandbox starts a stopped Sandbox and its inner dockerd; it does
+	// nothing to one already running.
+	StartSandbox(ctx context.Context, owner, name string) error
 }
 
 // SandboxSpec is everything the Server decided about a new Sandbox.
@@ -54,6 +61,7 @@ type Daemon struct {
 	cfg     Config
 	backend Backend
 	log     *slog.Logger
+	timers  timers
 }
 
 func New(cfg Config, backend Backend) *Daemon {
@@ -152,7 +160,17 @@ func (d *Daemon) call(ctx context.Context, user, method string, params json.RawM
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		return struct{}{}, d.backend.KillSandbox(ctx, user, p.Name)
+		if err := d.backend.KillSandbox(ctx, user, p.Name); err != nil {
+			return nil, err
+		}
+		d.timers.cancel(user, p.Name)
+		return struct{}{}, nil
+	case protocol.MethodSandboxExtend:
+		var p protocol.SandboxExtendParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return d.extend(ctx, user, p)
 	}
 	return nil, &protocol.Error{Code: protocol.CodeMethodNotFound, Message: "unknown method " + method}
 }

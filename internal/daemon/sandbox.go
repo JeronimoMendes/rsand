@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math/rand/v2"
 	"regexp"
-	"time"
 
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
 	"github.com/JeronimoMendes/rsand/protocol"
@@ -27,14 +26,14 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 	if p.Name != "" && !validName.MatchString(p.Name) {
 		return protocol.Sandbox{}, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "a Sandbox name is lowercase letters, digits and dashes"}
 	}
-	ttl, err := time.ParseDuration(d.cfg.Limits.DefaultTTL)
+	expiresAt, err := d.expiresAt(p.TTL)
 	if err != nil {
 		return protocol.Sandbox{}, err
 	}
 	spec := SandboxSpec{
 		Owner:     owner,
 		Name:      p.Name,
-		ExpiresAt: time.Now().UTC().Add(ttl).Truncate(time.Second),
+		ExpiresAt: expiresAt,
 		Resources: protocol.Resources{CPU: d.cfg.Limits.CPU, Memory: d.cfg.Limits.Memory},
 	}
 	for attempt := 0; ; attempt++ {
@@ -49,6 +48,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 			continue
 		}
 		if err == nil {
+			d.timers.schedule(s, d.expire)
 			progress(protocol.StatusRunning, "")
 		}
 		return s, err

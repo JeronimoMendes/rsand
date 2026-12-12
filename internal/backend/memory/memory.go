@@ -76,6 +76,28 @@ func (b *Backend) KillSandbox(_ context.Context, owner, name string) error {
 	return nil
 }
 
+func (b *Backend) ExtendSandbox(_ context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i := b.find(name)
+	if i < 0 || b.sandboxes[i].Owner != owner {
+		return protocol.Sandbox{}, notFound(name)
+	}
+	b.sandboxes[i].ExpiresAt = expiresAt
+	return b.sandboxes[i], nil
+}
+
+func (b *Backend) AllSandboxes(context.Context) ([]protocol.Sandbox, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.sandboxes), nil
+}
+
+func (b *Backend) StartSandbox(ctx context.Context, owner, name string) error {
+	_, err := b.GetSandbox(ctx, owner, name)
+	return err
+}
+
 func (b *Backend) find(name string) int {
 	return slices.IndexFunc(b.sandboxes, func(s protocol.Sandbox) bool { return s.Name == name })
 }

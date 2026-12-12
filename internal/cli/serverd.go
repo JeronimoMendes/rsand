@@ -50,6 +50,9 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 			Limits: protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"},
 			Logger: log,
 		}, backend)
+		if err := d.Restore(ctx); err != nil {
+			return err
+		}
 		log.Info("listening", "socket", *socket, "server", *name)
 		err = d.Serve(ctx, ln)
 		if ctx.Err() != nil {
