@@ -326,15 +326,15 @@ func (b *Backend) registryAuth(image string) (string, error) {
 }
 
 // startDocker starts the Sandbox's inner dockerd, unless it is already up,
-// and waits until the Sandbox user can reach it. Pid files left by a commit
-// would stop dockerd starting.
+// and waits until the Sandbox user can reach it. A committed image may contain
+// stale pid files and containerd task directories.
 func (b *Backend) startDocker(ctx context.Context, id string) error {
 	if _, err := b.exec(ctx, id, sandboxUser, "docker", "info"); err == nil {
 		return nil
 	}
 	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User: "0",
-		Cmd: []string{"sh", "-c", "rm -f /var/run/docker.pid /run/docker/containerd/containerd.pid /var/run/docker/containerd/containerd.pid; " +
+		Cmd: []string{"sh", "-c", "rm -rf /var/run/docker && rm -f /var/run/docker.pid /var/run/docker.sock && " +
 			"exec dockerd >/var/log/dockerd.log 2>&1"},
 	})
 	if err != nil {
