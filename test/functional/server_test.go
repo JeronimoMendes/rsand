@@ -17,12 +17,21 @@ import (
 
 func connect(t *testing.T) *client.Client {
 	t.Helper()
-	return connectWith(t, protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"}, nil)
+	c, _ := connectTransport(t, defaultLimits, nil)
+	return c
 }
 
-// connectWith runs a daemon with the in-memory Backend and reaches it through
-// the rsand-server bridge over the local-exec transport.
+var defaultLimits = protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"}
+
 func connectWith(t *testing.T, limits protocol.Limits, allowedRegistries []string) *client.Client {
+	t.Helper()
+	c, _ := connectTransport(t, limits, allowedRegistries)
+	return c
+}
+
+// connectTransport runs a daemon with the in-memory Backend and reaches it through
+// the rsand-server bridge over the local-exec transport.
+func connectTransport(t *testing.T, limits protocol.Limits, allowedRegistries []string) (*client.Client, transport.Transport) {
 	t.Helper()
 	ctx := t.Context()
 	bin := filepath.Join(t.TempDir(), "rsand-server")
@@ -59,10 +68,11 @@ func connectWith(t *testing.T, limits protocol.Limits, allowedRegistries []strin
 	go func() { _ = d.Serve(ctx, ln) }()
 	t.Setenv("RSAND_SOCKET", socket)
 
-	c, err := client.Connect(ctx, transport.LocalExec(bin, "--stdio"))
+	tr := transport.LocalExec(bin)
+	c, err := client.Connect(ctx, tr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return c, tr
 }

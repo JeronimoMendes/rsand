@@ -1,12 +1,18 @@
 package cli
 
 import (
+	"bufio"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"os"
+	"strconv"
 
 	"github.com/spf13/cobra"
+
+	"github.com/JeronimoMendes/rsand/internal/splice"
+	"github.com/JeronimoMendes/rsand/protocol"
 )
 
 func RsandServer(args []string, stdout, stderr io.Writer) int {
@@ -16,21 +22,75 @@ func RsandServer(args []string, stdout, stderr io.Writer) int {
 		if !*stdio {
 			return cmd.Usage()
 		}
-		return bridge(os.Stdin, stdout)
+		conn, err := daemonConn()
+		if err != nil {
+			return err
+		}
+		return splice.Splice(stdioStream{os.Stdin, stdout}, conn)
 	}
+	root.AddCommand(&cobra.Command{
+		Use:   "dial <sandbox> <port>",
+		Short: "Carry raw bytes between stdin/stdout and a port in a Sandbox",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(_ *cobra.Command, args []string) error {
+			port, err := strconv.Atoi(args[1])
+			if err != nil {
+				return errors.New("the port must be a number")
+			}
+			return dial(stdioStream{os.Stdin, stdout}, protocol.DialParams{Sandbox: args[0], Port: port})
+		},
+	})
 	return execute(root, args, stdout, stderr)
 }
 
-func bridge(in io.Reader, out io.Writer) error {
+func daemonConn() (*net.UnixConn, error) {
 	conn, err := net.Dial("unix", socketPath())
 	if err != nil {
-		return errors.New("can't reach the rsand daemon: is rsand-serverd running?")
+		return nil, errors.New("can't reach the rsand daemon: is rsand-serverd running?")
 	}
-	defer func() { _ = conn.Close() }()
-	go func() {
-		_, _ = io.Copy(conn, in)
-		_ = conn.(*net.UnixConn).CloseWrite()
-	}()
-	_, err = io.Copy(out, conn)
-	return err
+	return conn.(*net.UnixConn), nil
 }
+
+type stdioStream struct {
+	io.Reader
+	io.Writer
+}
+
+func (stdioStream) Close() error { return nil }
+
+func dial(local io.ReadWriteCloser, p protocol.DialParams) error {
+	conn, err := daemonConn()
+	if err != nil {
+		return err
+	}
+	params, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	req := protocol.Request{JSONRPC: protocol.JSONRPCVersion, ID: json.RawMessage("1"), Method: protocol.StreamDial, Params: params}
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	r := bufio.NewReader(conn)
+	line, err := r.ReadBytes('\n')
+	var resp protocol.Response
+	if err == nil {
+		err = json.Unmarshal(line, &resp)
+	}
+	if err == nil && resp.Error != nil {
+		err = resp.Error
+	}
+	if err != nil {
+		_ = conn.Close()
+		return err
+	}
+	return splice.Splice(local, daemonStream{r, conn})
+}
+
+type daemonStream struct {
+	io.Reader
+	*net.UnixConn
+}
+
+func (s daemonStream) Read(p []byte) (int, error) { return s.Reader.Read(p) }

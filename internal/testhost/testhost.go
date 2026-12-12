@@ -25,7 +25,7 @@ const Peer = "rsand-peer"
 
 // As connects to the Server on the Host as user, through sudo.
 func As(user string) transport.Transport {
-	return transport.LocalExec("ssh", Host(), "sudo", "-u", user, "rsand-server", "--stdio")
+	return transport.LocalExec("ssh", Host(), "sudo", "-u", user, "rsand-server")
 }
 
 // Main holds a machine-wide lock for the whole test binary, so parallel
