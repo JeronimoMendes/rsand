@@ -3,8 +3,10 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
+	"sync"
 
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
 	"github.com/JeronimoMendes/rsand/internal/transport"
@@ -14,6 +16,9 @@ import (
 type Client struct {
 	rpc   *jsonrpc.Client
 	Hello protocol.Hello
+
+	mu       sync.Mutex
+	progress func(protocol.SandboxProgress)
 }
 
 // Connect opens a control stream and performs the hello handshake.
@@ -22,7 +27,8 @@ func Connect(ctx context.Context, t transport.Transport) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{rpc: jsonrpc.NewClient(rwc)}
+	c := &Client{}
+	c.rpc = jsonrpc.NewClient(rwc, c.notify)
 	if err := c.rpc.Call(ctx, protocol.MethodHello, nil, &c.Hello); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -32,6 +38,19 @@ func Connect(ctx context.Context, t transport.Transport) (*Client, error) {
 
 func (c *Client) Close() error { return c.rpc.Close() }
 
+func (c *Client) notify(method string, params json.RawMessage) {
+	if method != protocol.NotifySandboxProgress {
+		return
+	}
+	c.mu.Lock()
+	progress := c.progress
+	c.mu.Unlock()
+	var p protocol.SandboxProgress
+	if progress != nil && json.Unmarshal(params, &p) == nil {
+		progress(p)
+	}
+}
+
 // Require fails unless the Server advertises capability.
 func (c *Client) Require(capability protocol.Capability) error {
 	if slices.Contains(c.Hello.Capabilities, capability) {
@@ -40,10 +59,36 @@ func (c *Client) Require(capability protocol.Capability) error {
 	return fmt.Errorf("this Server doesn't support %s", capability)
 }
 
+// CreateSandbox creates a Sandbox and returns once it is running, passing
+// each progress notification to progress (which may be nil).
+func (c *Client) CreateSandbox(ctx context.Context, params protocol.SandboxCreateParams, progress func(protocol.SandboxProgress)) (protocol.Sandbox, error) {
+	c.mu.Lock()
+	c.progress = progress
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.progress = nil
+		c.mu.Unlock()
+	}()
+	var s protocol.Sandbox
+	err := c.rpc.Call(ctx, protocol.MethodSandboxCreate, params, &s)
+	return s, err
+}
+
 func (c *Client) ListSandboxes(ctx context.Context) ([]protocol.Sandbox, error) {
 	var res protocol.SandboxListResult
 	if err := c.rpc.Call(ctx, protocol.MethodSandboxList, nil, &res); err != nil {
 		return nil, err
 	}
 	return res.Sandboxes, nil
+}
+
+func (c *Client) GetSandbox(ctx context.Context, name string) (protocol.Sandbox, error) {
+	var s protocol.Sandbox
+	err := c.rpc.Call(ctx, protocol.MethodSandboxGet, protocol.SandboxRef{Name: name}, &s)
+	return s, err
+}
+
+func (c *Client) KillSandbox(ctx context.Context, name string) error {
+	return c.rpc.Call(ctx, protocol.MethodSandboxKill, protocol.SandboxRef{Name: name}, nil)
 }

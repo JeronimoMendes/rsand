@@ -1,0 +1,340 @@
+// Package docker is the Docker reference Backend: each Sandbox is one Sysbox
+// container running its own dockerd (ADR 0001). State lives in container
+// labels; a Sandbox's workspace and inner Docker data live under the data
+// directory.
+package docker
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	cerrdefs "github.com/containerd/errdefs"
+	"github.com/docker/go-units"
+	"github.com/moby/moby/api/pkg/stdcopy"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/client"
+
+	"github.com/JeronimoMendes/rsand/internal/daemon"
+	"github.com/JeronimoMendes/rsand/protocol"
+)
+
+const (
+	labelOwner     = "rsand.owner"
+	labelName      = "rsand.name"
+	labelExpiresAt = "rsand.expires_at"
+	labelSource    = "rsand.source"
+
+	sandboxUser = "1000"
+	sandboxUID  = 1000
+	stopTimeout = 60
+	bootTimeout = 90 * time.Second
+)
+
+type Config struct {
+	// DataDir holds each Sandbox's workspace and inner Docker data.
+	DataDir string
+	// BaseImage is the image Sandboxes are created from.
+	BaseImage string
+	// Runtime is the OCI runtime Sandboxes run under.
+	Runtime string
+}
+
+type Backend struct {
+	cfg    Config
+	docker *client.Client
+
+	mu      sync.Mutex
+	booting map[string]bool
+}
+
+func New(cfg Config) (*Backend, error) {
+	if cfg.Runtime == "" {
+		cfg.Runtime = "sysbox-runc"
+	}
+	cli, err := client.New(client.FromEnv)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "sandboxes"), 0o700); err != nil {
+		return nil, err
+	}
+	return &Backend{cfg: cfg, docker: cli, booting: map[string]bool{}}, nil
+}
+
+func containerName(name string) string { return "rsand-" + name }
+
+func (b *Backend) sandboxDir(name string) string {
+	return filepath.Join(b.cfg.DataDir, "sandboxes", name)
+}
+
+func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, progress daemon.Progress) (protocol.Sandbox, error) {
+	memory, err := units.RAMInBytes(spec.Resources.Memory)
+	if err != nil {
+		return protocol.Sandbox{}, fmt.Errorf("memory limit %q: %w", spec.Resources.Memory, err)
+	}
+	dir := b.sandboxDir(spec.Name)
+	// Creating the Sandbox's directory claims its name.
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return protocol.Sandbox{}, protocol.NewError(protocol.ErrNameTaken, "a Sandbox named "+spec.Name+" already exists")
+		}
+		return protocol.Sandbox{}, err
+	}
+	progress(protocol.StatusCreating, "")
+
+	b.setBooting(spec.Name, true)
+	err = b.create(ctx, spec, memory, progress)
+	b.setBooting(spec.Name, false)
+	if err != nil {
+		cleanup := func() error { return b.destroy(context.WithoutCancel(ctx), spec.Name) }
+		if protocol.CodeOf(err) == protocol.ErrNameTaken {
+			// The container is someone else's; only the directory is ours.
+			cleanup = func() error { return os.RemoveAll(dir) }
+		}
+		return protocol.Sandbox{}, errors.Join(err, cleanup())
+	}
+	return b.GetSandbox(ctx, spec.Owner, spec.Name)
+}
+
+func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory int64, progress daemon.Progress) error {
+	dir := b.sandboxDir(spec.Name)
+	workspace, dockerData := filepath.Join(dir, "workspace"), filepath.Join(dir, "docker")
+	for _, d := range []string{workspace, dockerData} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			return err
+		}
+	}
+	if err := os.Chown(workspace, sandboxUID, sandboxUID); err != nil {
+		return err
+	}
+
+	pids := int64(4096)
+	res, err := b.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
+		Name: containerName(spec.Name),
+		Config: &container.Config{
+			Image:    b.cfg.BaseImage,
+			Hostname: spec.Name,
+			Labels: map[string]string{
+				labelOwner:     spec.Owner,
+				labelName:      spec.Name,
+				labelExpiresAt: spec.ExpiresAt.UTC().Format(time.RFC3339),
+				labelSource:    "image:" + b.cfg.BaseImage,
+			},
+		},
+		HostConfig: &container.HostConfig{
+			Runtime: b.cfg.Runtime,
+			Mounts: []mount.Mount{
+				{Type: mount.TypeBind, Source: workspace, Target: "/workspace"},
+				{Type: mount.TypeBind, Source: dockerData, Target: "/var/lib/docker"},
+			},
+			Resources: container.Resources{
+				NanoCPUs:   int64(spec.Resources.CPU) * 1e9,
+				Memory:     memory,
+				MemorySwap: memory,
+				PidsLimit:  &pids,
+			},
+		},
+	})
+	if cerrdefs.IsConflict(err) {
+		return protocol.NewError(protocol.ErrNameTaken, "a Sandbox named "+spec.Name+" already exists")
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := b.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
+		return err
+	}
+	progress(protocol.StatusBooting, "starting Docker")
+	return b.startDocker(ctx, res.ID)
+}
+
+// startDocker starts the Sandbox's inner dockerd and waits until the Sandbox
+// user can reach it. Pid files left by a commit would stop dockerd starting.
+func (b *Backend) startDocker(ctx context.Context, id string) error {
+	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
+		User: "0",
+		Cmd: []string{"sh", "-c", "rm -f /var/run/docker.pid /run/docker/containerd/containerd.pid /var/run/docker/containerd/containerd.pid; " +
+			"exec dockerd >/var/log/dockerd.log 2>&1"},
+	})
+	if err != nil {
+		return err
+	}
+	if _, err := b.docker.ExecStart(ctx, ex.ID, client.ExecStartOptions{Detach: true}); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
+	defer cancel()
+	for {
+		out, err := b.exec(ctx, id, sandboxUser, "docker", "info")
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			log, _ := b.exec(context.WithoutCancel(ctx), id, "0", "tail", "-n", "20", "/var/log/dockerd.log")
+			return fmt.Errorf("inner dockerd did not start: %w\n%s\n%s", err, out, log)
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// exec runs cmd in container id as user and returns its combined output,
+// failing if it exits non-zero.
+func (b *Backend) exec(ctx context.Context, id, user string, cmd ...string) (string, error) {
+	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{User: user, Cmd: cmd, AttachStdout: true, AttachStderr: true})
+	if err != nil {
+		return "", err
+	}
+	att, err := b.docker.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return "", err
+	}
+	defer att.Close()
+	var out bytes.Buffer
+	if _, err := stdcopy.StdCopy(&out, &out, att.Reader); err != nil {
+		return out.String(), err
+	}
+	ins, err := b.docker.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return out.String(), err
+	}
+	if ins.ExitCode != 0 {
+		return out.String(), fmt.Errorf("%s exited %d", strings.Join(cmd, " "), ins.ExitCode)
+	}
+	return out.String(), nil
+}
+
+func (b *Backend) ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error) {
+	list, err := b.docker.ContainerList(ctx, client.ContainerListOptions{
+		All:     true,
+		Filters: client.Filters{}.Add("label", labelOwner+"="+owner),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []protocol.Sandbox
+	for _, c := range list.Items {
+		s, err := b.GetSandbox(ctx, owner, c.Labels[labelName])
+		if protocol.CodeOf(err) == protocol.ErrNotFound {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+func (b *Backend) GetSandbox(ctx context.Context, owner, name string) (protocol.Sandbox, error) {
+	c, err := b.inspect(ctx, owner, name)
+	if err != nil {
+		return protocol.Sandbox{}, err
+	}
+	return b.sandbox(c), nil
+}
+
+func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {
+	if _, err := b.inspect(ctx, owner, name); err != nil {
+		return err
+	}
+	return b.destroy(ctx, name)
+}
+
+// destroy stops and removes the Sandbox's container along with its
+// workspace and inner Docker data.
+func (b *Backend) destroy(ctx context.Context, name string) error {
+	timeout := stopTimeout
+	_, err := b.docker.ContainerStop(ctx, containerName(name), client.ContainerStopOptions{Timeout: &timeout})
+	if err != nil && !cerrdefs.IsNotFound(err) {
+		return err
+	}
+	_, err = b.docker.ContainerRemove(ctx, containerName(name), client.ContainerRemoveOptions{Force: true})
+	if err != nil && !cerrdefs.IsNotFound(err) {
+		return err
+	}
+	return os.RemoveAll(b.sandboxDir(name))
+}
+
+func (b *Backend) inspect(ctx context.Context, owner, name string) (container.InspectResponse, error) {
+	res, err := b.docker.ContainerInspect(ctx, containerName(name), client.ContainerInspectOptions{})
+	if cerrdefs.IsNotFound(err) || err == nil && res.Container.Config.Labels[labelOwner] != owner {
+		return container.InspectResponse{}, protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+name)
+	}
+	return res.Container, err
+}
+
+func (b *Backend) setBooting(name string, booting bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if booting {
+		b.booting[name] = true
+	} else {
+		delete(b.booting, name)
+	}
+}
+
+func (b *Backend) sandbox(c container.InspectResponse) protocol.Sandbox {
+	labels := c.Config.Labels
+	name := labels[labelName]
+	s := protocol.Sandbox{
+		ID:       c.ID[:12],
+		Name:     name,
+		Owner:    labels[labelOwner],
+		Status:   b.status(name, c.State),
+		Sessions: []protocol.Session{},
+	}
+	s.CreatedAt, _ = time.Parse(time.RFC3339Nano, c.Created)
+	s.ExpiresAt, _ = time.Parse(time.RFC3339, labels[labelExpiresAt])
+	if kind, ref, ok := strings.Cut(labels[labelSource], ":"); ok {
+		switch kind {
+		case "image":
+			s.Source.Image = ref
+		case "template":
+			s.Source.Template = ref
+		case "fork":
+			s.Source.Fork = ref
+		}
+	}
+	if c.HostConfig != nil {
+		s.Resources = protocol.Resources{CPU: int(c.HostConfig.NanoCPUs / 1e9), Memory: formatMemory(c.HostConfig.Memory)}
+	}
+	return s
+}
+
+func (b *Backend) status(name string, state *container.State) protocol.SandboxStatus {
+	b.mu.Lock()
+	booting := b.booting[name]
+	b.mu.Unlock()
+	switch {
+	case state == nil || state.Status == container.StateCreated:
+		return protocol.StatusCreating
+	case state.Status == container.StateRemoving:
+		return protocol.StatusDestroying
+	case state.Paused:
+		return protocol.StatusPaused
+	case state.Running && !booting:
+		return protocol.StatusRunning
+	}
+	return protocol.StatusBooting
+}
+
+func formatMemory(bytes int64) string {
+	for _, u := range []struct {
+		suffix string
+		size   int64
+	}{{"g", units.GiB}, {"m", units.MiB}, {"k", units.KiB}} {
+		if bytes >= u.size && bytes%u.size == 0 {
+			return fmt.Sprintf("%d%s", bytes/u.size, u.suffix)
+		}
+	}
+	return fmt.Sprint(bytes)
+}

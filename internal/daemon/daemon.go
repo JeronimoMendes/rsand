@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
 	"github.com/JeronimoMendes/rsand/internal/peercred"
@@ -16,10 +17,30 @@ import (
 )
 
 // Backend runs Sandboxes. Nothing it returns may reach a client except
-// through protocol records.
+// through protocol records. Sandbox names are unique per Server: a Backend
+// returns name_taken for a name in use and not_found for a Sandbox the owner
+// doesn't have.
 type Backend interface {
+	// CreateSandbox returns once the Sandbox is running. Once the name is
+	// known to be free it reports creating, then booting, and any other
+	// progress in between, through progress.
+	CreateSandbox(ctx context.Context, spec SandboxSpec, progress Progress) (protocol.Sandbox, error)
 	ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error)
+	GetSandbox(ctx context.Context, owner, name string) (protocol.Sandbox, error)
+	// KillSandbox destroys the Sandbox along with its workspace and inner
+	// Docker data.
+	KillSandbox(ctx context.Context, owner, name string) error
 }
+
+// SandboxSpec is everything the Server decided about a new Sandbox.
+type SandboxSpec struct {
+	Owner     string
+	Name      string
+	ExpiresAt time.Time
+	Resources protocol.Resources
+}
+
+type Progress func(status protocol.SandboxStatus, message string)
 
 type Config struct {
 	Name         string
@@ -96,7 +117,7 @@ func (d *Daemon) handler(user string, log *slog.Logger) jsonrpc.Handler {
 	}
 }
 
-func (d *Daemon) call(ctx context.Context, user, method string, _ json.RawMessage) (any, error) {
+func (d *Daemon) call(ctx context.Context, user, method string, params json.RawMessage) (any, error) {
 	switch method {
 	case protocol.MethodHello:
 		return protocol.Hello{
@@ -114,6 +135,24 @@ func (d *Daemon) call(ctx context.Context, user, method string, _ json.RawMessag
 			sandboxes = []protocol.Sandbox{}
 		}
 		return protocol.SandboxListResult{Sandboxes: sandboxes}, nil
+	case protocol.MethodSandboxCreate:
+		var p protocol.SandboxCreateParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return d.create(ctx, user, p)
+	case protocol.MethodSandboxGet:
+		var p protocol.SandboxRef
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return d.backend.GetSandbox(ctx, user, p.Name)
+	case protocol.MethodSandboxKill:
+		var p protocol.SandboxRef
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return struct{}{}, d.backend.KillSandbox(ctx, user, p.Name)
 	}
 	return nil, &protocol.Error{Code: protocol.CodeMethodNotFound, Message: "unknown method " + method}
 }

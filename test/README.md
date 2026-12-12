@@ -22,10 +22,13 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
 - Provisioning (`test/host/provision.sh`) is a stopgap until
   `rsand-server install` replaces it.
 - Integration tests first deploy this tree's Server (`test/host/deploy.sh`,
-  also `mise run host:deploy`): it installs `rsand-server` and `rsand-serverd`
+  also `mise run host:deploy`): it builds the Base Image (`image/base`) on the
+  Host as `rsand/base:latest`, installs `rsand-server` and `rsand-serverd`
   in `/usr/local/bin`, runs the daemon as the `rsand-serverd` systemd unit,
   adds the SSH login to the `rsand` group and creates `rsand-outsider`, an
   account outside it. Daemon logs: `ssh lima-rsand journalctl -u rsand-serverd`.
+  Sandboxes are containers named `rsand-<name>`; their workspace and inner
+  Docker data are under `/var/lib/rsand/sandboxes/<name>`.
 - Functional tests (`test/functional`) run the daemon in-process with the
   in-memory Backend and reach it over the local-exec transport, with no SSH or
   Docker.

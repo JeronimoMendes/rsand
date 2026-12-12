@@ -1,13 +1,22 @@
 // Package protocol holds the rsand protocol types shared by the client and the Server.
 package protocol
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 const Version = "1.0"
 
 const (
-	MethodHello       = "hello"
-	MethodSandboxList = "sandbox.list"
+	MethodHello         = "hello"
+	MethodSandboxCreate = "sandbox.create"
+	MethodSandboxList   = "sandbox.list"
+	MethodSandboxGet    = "sandbox.get"
+	MethodSandboxKill   = "sandbox.kill"
+
+	// NotifySandboxProgress is sent by the Server while sandbox.create runs.
+	NotifySandboxProgress = "sandbox.progress"
 )
 
 type Capability string
@@ -86,4 +95,21 @@ type Template struct {
 
 type SandboxListResult struct {
 	Sandboxes []Sandbox `json:"sandboxes"`
+}
+
+type SandboxCreateParams struct {
+	Name string `json:"name,omitempty"`
+	// RegistryAuth is reserved for later; v1 Servers ignore it.
+	RegistryAuth json.RawMessage `json:"registry_auth,omitempty"`
+}
+
+type SandboxProgress struct {
+	Name    string        `json:"name"`
+	Status  SandboxStatus `json:"status"`
+	Message string        `json:"message,omitempty"`
+}
+
+// SandboxRef names one of the caller's Sandboxes.
+type SandboxRef struct {
+	Name string `json:"name"`
 }

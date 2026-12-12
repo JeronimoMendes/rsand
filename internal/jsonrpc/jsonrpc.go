@@ -27,9 +27,38 @@ func newScanner(r io.Reader) *bufio.Scanner {
 // other error is sent as an internal error.
 type Handler func(ctx context.Context, method string, params json.RawMessage) (any, error)
 
+type notifierKey struct{}
+
+// Notify sends a notification to the peer of the call that ctx belongs to.
+// Outside a call it does nothing.
+func Notify(ctx context.Context, method string, params any) error {
+	if n, ok := ctx.Value(notifierKey{}).(func(string, any) error); ok {
+		return n(method, params)
+	}
+	return nil
+}
+
+type lockedEncoder struct {
+	mu  sync.Mutex
+	enc *json.Encoder
+}
+
+func (e *lockedEncoder) Encode(v any) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.enc.Encode(v)
+}
+
 // Serve answers requests from rw until it reaches EOF or ctx is done.
 func Serve(ctx context.Context, rw io.ReadWriter, h Handler) error {
-	enc := json.NewEncoder(rw)
+	enc := &lockedEncoder{enc: json.NewEncoder(rw)}
+	ctx = context.WithValue(ctx, notifierKey{}, func(method string, params any) error {
+		p, err := json.Marshal(params)
+		if err != nil {
+			return err
+		}
+		return enc.Encode(protocol.Request{JSONRPC: protocol.JSONRPCVersion, Method: method, Params: p})
+	})
 	s := newScanner(rw)
 	for s.Scan() {
 		var req protocol.Request
@@ -70,7 +99,8 @@ func asProtocolError(err error) *protocol.Error {
 
 // Client makes calls over one stream. It is safe for concurrent use.
 type Client struct {
-	rwc io.ReadWriteCloser
+	rwc      io.ReadWriteCloser
+	onNotify func(method string, params json.RawMessage)
 
 	mu      sync.Mutex
 	enc     *json.Encoder
@@ -80,8 +110,10 @@ type Client struct {
 	done    chan struct{}
 }
 
-func NewClient(rwc io.ReadWriteCloser) *Client {
-	c := &Client{rwc: rwc, enc: json.NewEncoder(rwc), pending: map[string]chan protocol.Response{}, done: make(chan struct{})}
+// NewClient starts reading responses from rwc. onNotify, if not nil, receives
+// the peer's notifications in order, on the reading goroutine.
+func NewClient(rwc io.ReadWriteCloser, onNotify func(method string, params json.RawMessage)) *Client {
+	c := &Client{rwc: rwc, onNotify: onNotify, enc: json.NewEncoder(rwc), pending: map[string]chan protocol.Response{}, done: make(chan struct{})}
 	go c.read()
 	return c
 }
@@ -89,10 +121,21 @@ func NewClient(rwc io.ReadWriteCloser) *Client {
 func (c *Client) read() {
 	s := newScanner(c.rwc)
 	for s.Scan() {
-		var resp protocol.Response
-		if err := json.Unmarshal(s.Bytes(), &resp); err != nil {
+		var msg struct {
+			protocol.Response
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		if err := json.Unmarshal(s.Bytes(), &msg); err != nil {
 			continue
 		}
+		if msg.Method != "" {
+			if c.onNotify != nil {
+				c.onNotify(msg.Method, msg.Params)
+			}
+			continue
+		}
+		resp := msg.Response
 		c.mu.Lock()
 		ch := c.pending[string(resp.ID)]
 		delete(c.pending, string(resp.ID))

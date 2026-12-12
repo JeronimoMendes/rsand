@@ -11,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/JeronimoMendes/rsand/internal/backend/memory"
+	"github.com/JeronimoMendes/rsand/internal/backend/docker"
 	"github.com/JeronimoMendes/rsand/internal/daemon"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
@@ -22,7 +22,13 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 	socket := root.Flags().String("socket", socketPath(), "Unix socket to listen on")
 	name := root.Flags().String("name", hostname, "the Server name reported to clients")
 	group := root.Flags().String("group", "rsand", "Unix group whose members are Users")
+	dataDir := root.Flags().String("data-dir", "/var/lib/rsand", "where Sandboxes keep their workspace and inner Docker data")
+	baseImage := root.Flags().String("base-image", "rsand/base:latest", "the image Sandboxes are created from")
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
+		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage})
+		if err != nil {
+			return err
+		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 
@@ -43,7 +49,7 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 			Group:  *group,
 			Limits: protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"},
 			Logger: log,
-		}, memory.New())
+		}, backend)
 		log.Info("listening", "socket", *socket, "server", *name)
 		err = d.Serve(ctx, ln)
 		if ctx.Err() != nil {

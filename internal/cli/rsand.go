@@ -51,5 +51,6 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 			return w.Flush()
 		},
 	})
+	root.AddCommand(createCmd(connect), killCmd(connect))
 	return execute(root, args, stdout, stderr)
 }

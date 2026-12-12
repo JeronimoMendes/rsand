@@ -1,6 +1,9 @@
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // Control calls are JSON-RPC 2.0, one JSON object per line.
 
@@ -57,4 +60,12 @@ func (e *Error) Error() string { return e.Message }
 
 func NewError(code ErrorCode, message string) *Error {
 	return &Error{Code: CodeServerError, Message: message, Data: &ErrorData{Code: code}}
+}
+
+// CodeOf returns the rsand ErrorCode that err carries, or "".
+func CodeOf(err error) ErrorCode {
+	if e, ok := errors.AsType[*Error](err); ok && e.Data != nil {
+		return e.Data.Code
+	}
+	return ""
 }

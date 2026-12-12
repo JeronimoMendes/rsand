@@ -17,6 +17,8 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$out/" ./cmd/rsand-server ./cmd/rsand-serverd)
 
+tar -C "$root/image/base" -c . | ssh "$host" docker build -q -t rsand/base:latest - >/dev/null
+
 remote="$(ssh "$host" mktemp -d)"
 scp -q "$out/rsand-server" "$out/rsand-serverd" "$host:$remote/"
 ssh "$host" sudo bash -s "$remote" "$outsider" <<'EOF'
