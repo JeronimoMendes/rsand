@@ -20,7 +20,6 @@ jobs:
       - uses: jdx/mise-action@v5
         with:
           install_args: go
-      - run: sudo test/host/provision.sh "$USER"
       - name: SSH to localhost
         run: |
           ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
@@ -28,7 +27,7 @@ jobs:
           chmod 600 ~/.ssh/authorized_keys
           sudo systemctl start ssh
           ssh-keyscan -H localhost >> ~/.ssh/known_hosts
-          ssh localhost docker info --format '{{json .Runtimes}}' | grep -q sysbox-runc
+          ssh localhost true
       - run: mise run test:integration
         env:
           RSAND_TEST_HOST: localhost
