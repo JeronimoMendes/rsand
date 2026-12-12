@@ -21,12 +21,13 @@ import (
 
 // Backend runs Sandboxes. Nothing it returns may reach a client except
 // through protocol records. Sandbox names are unique per Server: a Backend
-// returns name_taken for a name in use and not_found for a Sandbox the owner
-// doesn't have.
+// returns name_taken for a name in use, not_found for a name not in use and
+// forbidden for another User's Sandbox.
 type Backend interface {
 	// CreateSandbox returns once the Sandbox is running. Once the name is
 	// known to be free it reports creating, then booting, and any other
-	// progress in between, through progress.
+	// progress in between, through progress. If the boot hook fails it
+	// returns boot_failed and leaves the Sandbox alive.
 	CreateSandbox(ctx context.Context, spec SandboxSpec, progress Progress) (protocol.Sandbox, error)
 	ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error)
 	GetSandbox(ctx context.Context, owner, name string) (protocol.Sandbox, error)

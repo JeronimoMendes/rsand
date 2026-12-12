@@ -1,8 +1,14 @@
 package cli
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -51,20 +57,79 @@ func createCmd(connect connectFunc) *cobra.Command {
 
 func killCmd(connect connectFunc) *cobra.Command {
 	return &cobra.Command{
-		Use:   "kill <sandbox>",
+		Use:   "kill [sandbox]",
 		Short: "Destroy a Sandbox",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := connect(cmd)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = c.Close() }()
-			if err := c.KillSandbox(cmd.Context(), args[0]); err != nil {
+			name, err := chooseSandbox(cmd, c, args)
+			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Killed %s.\n", args[0])
+			if err := c.KillSandbox(cmd.Context(), name); err != nil {
+				return err
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Killed %s.\n", name)
 			return nil
 		},
 	}
+}
+
+// chooseSandbox returns the Sandbox named in args, else the User's only
+// Sandbox, else one picked on a TTY.
+func chooseSandbox(cmd *cobra.Command, c *client.Client, args []string) (string, error) {
+	if len(args) > 0 {
+		return args[0], nil
+	}
+	sandboxes, err := c.ListSandboxes(cmd.Context())
+	if err != nil {
+		return "", err
+	}
+	names := make([]string, len(sandboxes))
+	for i, s := range sandboxes {
+		names[i] = s.Name
+	}
+	switch {
+	case len(names) == 0:
+		return "", errors.New("you have no Sandboxes")
+	case len(names) == 1:
+		return names[0], nil
+	case !isTerminal(cmd.InOrStdin()) || !isTerminal(cmd.ErrOrStderr()):
+		return "", fmt.Errorf("you have %d Sandboxes, name one: %s", len(names), strings.Join(names, ", "))
+	}
+	return pick(cmd.InOrStdin(), cmd.ErrOrStderr(), names)
+}
+
+func pick(in io.Reader, out io.Writer, names []string) (string, error) {
+	for i, n := range names {
+		_, _ = fmt.Fprintf(out, "%d) %s\n", i+1, n)
+	}
+	r := bufio.NewReader(in)
+	for {
+		_, _ = fmt.Fprintf(out, "Sandbox [1-%d]: ", len(names))
+		line, err := r.ReadString('\n')
+		line = strings.TrimSpace(line)
+		if i, convErr := strconv.Atoi(line); convErr == nil && i >= 1 && i <= len(names) {
+			return names[i-1], nil
+		}
+		if slices.Contains(names, line) {
+			return line, nil
+		}
+		if err != nil {
+			return "", errors.New("no Sandbox chosen")
+		}
+	}
+}
+
+func isTerminal(f any) bool {
+	file, ok := f.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

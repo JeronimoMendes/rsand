@@ -5,10 +5,13 @@
 package docker
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -38,6 +41,7 @@ const (
 	sandboxUID  = 1000
 	stopTimeout = 60
 	bootTimeout = 90 * time.Second
+	bootHook    = "/workspace/.rsand/boot"
 )
 
 type Config struct {
@@ -53,8 +57,10 @@ type Backend struct {
 	cfg    Config
 	docker *client.Client
 
-	mu      sync.Mutex
-	booting map[string]bool
+	mu sync.Mutex
+	// phase is booting or boot_failed for Sandboxes whose last boot is in
+	// progress or failed.
+	phase map[string]protocol.SandboxStatus
 }
 
 func New(cfg Config) (*Backend, error) {
@@ -68,7 +74,7 @@ func New(cfg Config) (*Backend, error) {
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "sandboxes"), 0o700); err != nil {
 		return nil, err
 	}
-	return &Backend{cfg: cfg, docker: cli, booting: map[string]bool{}}, nil
+	return &Backend{cfg: cfg, docker: cli, phase: map[string]protocol.SandboxStatus{}}, nil
 }
 
 func containerName(name string) string { return "rsand-" + name }
@@ -92,10 +98,8 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 	}
 	progress(protocol.StatusCreating, "")
 
-	b.setBooting(spec.Name, true)
 	err = b.create(ctx, spec, memory, progress)
-	b.setBooting(spec.Name, false)
-	if err != nil {
+	if err != nil && protocol.CodeOf(err) != protocol.ErrBootFailed {
 		cleanup := func() error { return b.destroy(context.WithoutCancel(ctx), spec.Name) }
 		if protocol.CodeOf(err) == protocol.ErrNameTaken {
 			// The container is someone else's; only the directory is ours.
@@ -103,7 +107,11 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 		}
 		return protocol.Sandbox{}, errors.Join(err, cleanup())
 	}
-	return b.GetSandbox(ctx, spec.Owner, spec.Name)
+	s, getErr := b.GetSandbox(ctx, spec.Owner, spec.Name)
+	if getErr != nil {
+		return s, getErr
+	}
+	return s, err
 }
 
 func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory int64, progress daemon.Progress) error {
@@ -151,16 +159,112 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 	if err != nil {
 		return err
 	}
+	b.setPhase(spec.Name, protocol.StatusBooting)
 	if _, err := b.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
+		b.setPhase(spec.Name, "")
 		return err
 	}
-	progress(protocol.StatusBooting, "starting Docker")
-	return b.startDocker(ctx, res.ID)
+	return b.boot(ctx, spec.Name, progress)
 }
 
-// startDocker starts the Sandbox's inner dockerd and waits until the Sandbox
-// user can reach it. Pid files left by a commit would stop dockerd starting.
+// Restart boots every Sandbox again, starting its container if the Host
+// rebooted. The daemon calls it on start; boots run in the background.
+func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
+	list, err := b.docker.ContainerList(ctx, client.ContainerListOptions{
+		All:     true,
+		Filters: client.Filters{}.Add("label", labelName),
+	})
+	if err != nil {
+		return err
+	}
+	for _, c := range list.Items {
+		name := c.Labels[labelName]
+		b.setPhase(name, protocol.StatusBooting)
+		go func() {
+			if err := b.restart(ctx, name, c.State != container.StateRunning, log); err != nil {
+				log.Error("boot", "sandbox", name, "err", err)
+			}
+		}()
+	}
+	return nil
+}
+
+func (b *Backend) restart(ctx context.Context, name string, start bool, log *slog.Logger) error {
+	if start {
+		if _, err := b.docker.ContainerStart(ctx, containerName(name), client.ContainerStartOptions{}); err != nil {
+			b.setPhase(name, "")
+			return err
+		}
+	}
+	return b.boot(ctx, name, func(_ protocol.SandboxStatus, message string) {
+		log.Info("boot", "sandbox", name, "progress", message)
+	})
+}
+
+// boot runs on every start of a Sandbox: it starts the inner dockerd, then
+// the boot hook. A failing hook leaves the Sandbox boot_failed but alive.
+func (b *Backend) boot(ctx context.Context, name string, progress daemon.Progress) error {
+	b.setPhase(name, protocol.StatusBooting)
+	progress(protocol.StatusBooting, "starting Docker")
+	err := b.startDocker(ctx, containerName(name))
+	if err == nil {
+		err = b.runHook(ctx, containerName(name), progress)
+	}
+	if protocol.CodeOf(err) == protocol.ErrBootFailed {
+		b.setPhase(name, protocol.StatusBootFailed)
+	} else {
+		b.setPhase(name, "")
+	}
+	return err
+}
+
+// runHook runs the boot hook as the Sandbox user, if it is executable, and
+// reports each line of its output as progress.
+func (b *Backend) runHook(ctx context.Context, id string, progress daemon.Progress) error {
+	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
+		User:         sandboxUser,
+		WorkingDir:   "/workspace",
+		Cmd:          []string{"sh", "-c", "[ -x " + bootHook + " ] || exit 0; exec " + bootHook},
+		AttachStdout: true,
+		AttachStderr: true,
+	})
+	if err != nil {
+		return err
+	}
+	att, err := b.docker.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
+	if err != nil {
+		return err
+	}
+	defer att.Close()
+	pr, pw := io.Pipe()
+	go func() {
+		_, err := stdcopy.StdCopy(pw, pw, att.Reader)
+		pw.CloseWithError(err)
+	}()
+	lines := bufio.NewScanner(pr)
+	for lines.Scan() {
+		progress(protocol.StatusBooting, lines.Text())
+	}
+	if err := lines.Err(); err != nil {
+		return err
+	}
+	ins, err := b.docker.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
+	if err != nil {
+		return err
+	}
+	if ins.ExitCode != 0 {
+		return protocol.NewError(protocol.ErrBootFailed, fmt.Sprintf("the boot hook exited %d", ins.ExitCode))
+	}
+	return nil
+}
+
+// startDocker starts the Sandbox's inner dockerd, unless it is already up,
+// and waits until the Sandbox user can reach it. Pid files left by a commit
+// would stop dockerd starting.
 func (b *Backend) startDocker(ctx context.Context, id string) error {
+	if _, err := b.exec(ctx, id, sandboxUser, "docker", "info"); err == nil {
+		return nil
+	}
 	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User: "0",
 		Cmd: []string{"sh", "-c", "rm -f /var/run/docker.pid /run/docker/containerd/containerd.pid /var/run/docker/containerd/containerd.pid; " +
@@ -293,19 +397,25 @@ func (b *Backend) destroy(ctx context.Context, name string) error {
 
 func (b *Backend) inspect(ctx context.Context, owner, name string) (container.InspectResponse, error) {
 	res, err := b.docker.ContainerInspect(ctx, containerName(name), client.ContainerInspectOptions{})
-	if cerrdefs.IsNotFound(err) || err == nil && res.Container.Config.Labels[labelOwner] != owner {
+	if cerrdefs.IsNotFound(err) {
 		return container.InspectResponse{}, protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+name)
 	}
-	return res.Container, err
+	if err != nil {
+		return container.InspectResponse{}, err
+	}
+	if res.Container.Config.Labels[labelOwner] != owner {
+		return container.InspectResponse{}, protocol.NewError(protocol.ErrForbidden, "Sandbox "+name+" belongs to another User")
+	}
+	return res.Container, nil
 }
 
-func (b *Backend) setBooting(name string, booting bool) {
+func (b *Backend) setPhase(name string, phase protocol.SandboxStatus) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if booting {
-		b.booting[name] = true
+	if phase == "" {
+		delete(b.phase, name)
 	} else {
-		delete(b.booting, name)
+		b.phase[name] = phase
 	}
 }
 
@@ -339,7 +449,7 @@ func (b *Backend) sandbox(c container.InspectResponse) protocol.Sandbox {
 
 func (b *Backend) status(name string, state *container.State) protocol.SandboxStatus {
 	b.mu.Lock()
-	booting := b.booting[name]
+	phase := b.phase[name]
 	b.mu.Unlock()
 	switch {
 	case state == nil || state.Status == container.StateCreated:
@@ -348,7 +458,9 @@ func (b *Backend) status(name string, state *container.State) protocol.SandboxSt
 		return protocol.StatusDestroying
 	case state.Paused:
 		return protocol.StatusPaused
-	case state.Running && !booting:
+	case state.Running && phase != "":
+		return phase
+	case state.Running:
 		return protocol.StatusRunning
 	}
 	return protocol.StatusBooting

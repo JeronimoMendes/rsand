@@ -14,12 +14,11 @@ import (
 
 func forwardCmd(serverTransport func() (transport.Transport, error)) *cobra.Command {
 	return &cobra.Command{
-		Use:   "forward <sandbox> <port | local:remote>",
+		Use:   "forward [sandbox] <port | local:remote>",
 		Short: "Forward a Sandbox port to localhost",
-		Args:  cobra.ExactArgs(2),
+		Args:  cobra.RangeArgs(1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			name := args[0]
-			local, remote, err := parsePorts(args[1])
+			local, remote, err := parsePorts(args[len(args)-1])
 			if err != nil {
 				return err
 			}
@@ -31,7 +30,10 @@ func forwardCmd(serverTransport func() (transport.Transport, error)) *cobra.Comm
 			if err != nil {
 				return err
 			}
-			_, err = c.GetSandbox(cmd.Context(), name)
+			name, err := chooseSandbox(cmd, c, args[:len(args)-1])
+			if err == nil {
+				_, err = c.GetSandbox(cmd.Context(), name)
+			}
 			_ = c.Close()
 			if err != nil {
 				return err
