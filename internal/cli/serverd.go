@@ -59,6 +59,9 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 			AllowedRegistries: cfg.AllowedRegistries,
 			Logger:            log,
 		}, backend)
+		if err := d.Restore(ctx); err != nil {
+			return err
+		}
 		log.Info("listening", "socket", *socket, "server", *name)
 		err = d.Serve(ctx, ln)
 		if ctx.Err() != nil {

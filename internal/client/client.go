@@ -94,6 +94,12 @@ func (c *Client) GetSandbox(ctx context.Context, name string) (protocol.Sandbox,
 	return s, err
 }
 
+func (c *Client) ExtendSandbox(ctx context.Context, params protocol.SandboxExtendParams) (protocol.Sandbox, error) {
+	var s protocol.Sandbox
+	err := c.rpc.Call(ctx, protocol.MethodSandboxExtend, params, &s)
+	return s, err
+}
+
 func (c *Client) KillSandbox(ctx context.Context, name string) error {
 	return c.rpc.Call(ctx, protocol.MethodSandboxKill, protocol.SandboxRef{Name: name}, nil)
 }

@@ -8,7 +8,6 @@ import (
 	"math/rand/v2"
 	"regexp"
 	"slices"
-	"time"
 
 	"github.com/distribution/reference"
 	"github.com/docker/go-units"
@@ -33,7 +32,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 	if p.Name != "" && !validName.MatchString(p.Name) {
 		return protocol.Sandbox{}, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "a Sandbox name is lowercase letters, digits and dashes"}
 	}
-	ttl, err := time.ParseDuration(d.cfg.Limits.DefaultTTL)
+	expiresAt, err := d.expiresAt(p.TTL)
 	if err != nil {
 		return protocol.Sandbox{}, err
 	}
@@ -66,7 +65,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 		Name:      p.Name,
 		Image:     p.Image,
 		Template:  p.Template,
-		ExpiresAt: time.Now().UTC().Add(ttl).Truncate(time.Second),
+		ExpiresAt: expiresAt,
 		Resources: resources,
 	}
 	for attempt := 0; ; attempt++ {
@@ -79,6 +78,9 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 		s, err := d.backend.CreateSandbox(ctx, spec, progress)
 		if p.Name == "" && attempt < 10 && protocol.CodeOf(err) == protocol.ErrNameTaken {
 			continue
+		}
+		if err == nil || protocol.CodeOf(err) == protocol.ErrBootFailed {
+			d.timers.schedule(protocol.Sandbox{Owner: owner, Name: spec.Name, ExpiresAt: spec.ExpiresAt}, d.expire)
 		}
 		switch {
 		case err == nil:
