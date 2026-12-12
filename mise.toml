@@ -1,15 +1,30 @@
 [tools]
 go = "1.27.5"
 golangci-lint = "2.16.0"
+lima = "2.3.1"
 
 [tasks.fmt]
 run = "golangci-lint fmt"
 
 [tasks.lint]
-run = "golangci-lint run"
+run = "golangci-lint run --build-tags integration"
 
 [tasks.test]
 run = "go test ./..."
 
+[tasks."test:integration"]
+description = "Run integration tests against the test Host (RSAND_TEST_HOST, default lima-rsand)"
+run = "go test -tags integration -count=1 -timeout 15m ./test/..."
+
 [tasks.build]
 run = "go build -o bin/ ./cmd/..."
+
+[tasks."vm:up"]
+description = "Create, start and provision the Lima test Host, reachable as `ssh lima-rsand`"
+run = "test/vm/up.sh"
+
+[tasks."vm:down"]
+run = "limactl stop rsand"
+
+[tasks."vm:rm"]
+run = "limactl delete --force rsand"

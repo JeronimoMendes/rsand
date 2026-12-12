@@ -1,0 +1,9 @@
+base: template:ubuntu-24.04
+vmType: vz
+cpus: 4
+memory: 6GiB
+disk: 40GiB
+mounts: []
+containerd:
+  system: false
+  user: false
