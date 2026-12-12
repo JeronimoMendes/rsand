@@ -20,11 +20,13 @@ trap 'rm -rf "$out"' EXIT
 tar -C "$root/image/base" -c . | ssh "$host" docker build -q -t rsand/base:latest - >/dev/null
 
 remote="$(ssh "$host" mktemp -d)"
+tar -C "$root/image/tmux" -c . | ssh "$host" docker build -q -o "type=local,dest=$remote" - >/dev/null
 scp -q "$out/rsand-server" "$out/rsand-serverd" "$host:$remote/"
 ssh "$host" sudo bash -s "$remote" "$outsider" <<'EOF'
 set -euo pipefail
 remote="$1" outsider="$2"
 install -m 0755 "$remote/rsand-server" "$remote/rsand-serverd" /usr/local/bin/
+install -D -m 0755 "$remote/tmux" /usr/lib/rsand/tmux
 rm -rf "$remote"
 groupadd -f rsand
 usermod -aG rsand "$SUDO_USER"

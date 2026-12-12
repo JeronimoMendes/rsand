@@ -1,0 +1,171 @@
+//go:build integration
+
+package integration_test
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+
+	"github.com/JeronimoMendes/rsand/internal/testhost"
+)
+
+func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "rsand")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/rsand").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	project := func(extra string) string {
+		dir := t.TempDir()
+		yaml := "servers:\n  vm: { host: " + testhost.Host() + " }\ndefault: vm\n" + extra
+		if err := os.WriteFile(filepath.Join(dir, "rsand.yaml"), []byte(yaml), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	customKey, defaultKey := project("detach_key: ctrl-g\n"), project("")
+	rsand := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Dir, cmd.Env = defaultKey, append(os.Environ(), "RSAND_SERVER=")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("rsand %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+		return string(out)
+	}
+
+	a := startTerminal(t, customKey, bin, "create", "--", "bash")
+	name := a.waitFor(`Created ([a-z]+-[a-z]+),`)[1]
+	t.Cleanup(func() { _ = exec.Command(bin, "kill", name, "--server", testhost.Host()).Run() })
+	a.send("echo marker-$((6*7))\r")
+	a.waitFor(`marker-42`)
+
+	b := startTerminal(t, defaultKey, bin, "attach", name)
+	b.send("echo second-$((2*3))\r")
+	b.waitFor(`second-6`)
+	a.waitFor(`second-6`)
+	if out := rsand("list"); !strings.Contains(out, "bash (2 attached)") {
+		t.Fatalf("list does not show two clients on bash:\n%s", out)
+	}
+
+	// Ctrl-] reaches the Session when the configured detach key is Ctrl-G.
+	a.send("\x1dx\x15echo still-$((1+1))\r")
+	a.waitFor(`still-2`)
+
+	b.send("\x1d")
+	b.waitExit()
+	b.waitFor(`Detached\.`)
+	if out := rsand("list"); !strings.Contains(out, "bash (1 attached)") {
+		t.Fatalf("after b detached, list shows:\n%s", out)
+	}
+	a.send("echo after-$((5*5))\r")
+	a.waitFor(`after-25`)
+
+	history := rsand("attach", name, "--history")
+	if !strings.Contains(history, "marker-42") || !strings.Contains(history, "after-25") {
+		t.Fatalf("--history is missing the Session's scrollback:\n%s", history)
+	}
+
+	c := startTerminal(t, defaultKey, bin, "attach", name, "--", "bash")
+	c.send("echo third\r")
+	c.waitFor(`third`)
+	c.send("\x1d")
+	c.waitExit()
+	if out := rsand("list"); !strings.Contains(out, "bash-2 (0 attached)") {
+		t.Fatalf("a second bash Session is not named bash-2:\n%s", out)
+	}
+
+	a.send("\x07")
+	a.waitExit()
+	if out := rsand("list"); !strings.Contains(out, "bash (0 attached)") {
+		t.Fatalf("bash stopped after its clients detached:\n%s", out)
+	}
+}
+
+type terminal struct {
+	t    *testing.T
+	ptmx *os.File
+	done chan error
+
+	mu  sync.Mutex
+	out bytes.Buffer
+}
+
+func startTerminal(t *testing.T, dir, bin string, args ...string) *terminal {
+	t.Helper()
+	cmd := exec.Command(bin, args...)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "RSAND_SERVER=", "TERM=xterm-256color")
+	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	term := &terminal{t: t, ptmx: ptmx, done: make(chan error, 1)}
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, err := ptmx.Read(buf)
+			term.mu.Lock()
+			term.out.Write(buf[:n])
+			term.mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	go func() { term.done <- cmd.Wait() }()
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = ptmx.Close()
+	})
+	return term
+}
+
+func (term *terminal) send(s string) {
+	term.t.Helper()
+	if _, err := term.ptmx.WriteString(s); err != nil {
+		term.t.Fatal(err)
+	}
+}
+
+func (term *terminal) waitFor(pattern string) []string {
+	term.t.Helper()
+	re := regexp.MustCompile(pattern)
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		term.mu.Lock()
+		out := term.out.String()
+		term.mu.Unlock()
+		if m := re.FindStringSubmatch(out); m != nil {
+			return m
+		}
+		if time.Now().After(deadline) {
+			term.t.Fatalf("no %q in the terminal:\n%s", pattern, out)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (term *terminal) waitExit() {
+	term.t.Helper()
+	select {
+	case err := <-term.done:
+		if err != nil {
+			term.mu.Lock()
+			defer term.mu.Unlock()
+			term.t.Fatalf("exited with %v:\n%s", err, term.out.String())
+		}
+	case <-time.After(15 * time.Second):
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		term.t.Fatalf("still attached:\n%s", term.out.String())
+	}
+}

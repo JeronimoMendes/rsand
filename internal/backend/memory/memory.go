@@ -3,6 +3,7 @@ package memory
 
 import (
 	"context"
+	"io"
 	"slices"
 	"strconv"
 	"sync"
@@ -83,3 +84,22 @@ func (b *Backend) find(name string) int {
 func notFound(name string) error {
 	return protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+name)
 }
+
+func (b *Backend) ListSessions(ctx context.Context, owner, sandbox string) ([]protocol.Session, error) {
+	s, err := b.GetSandbox(ctx, owner, sandbox)
+	return s.Sessions, err
+}
+
+func (b *Backend) StartSession(context.Context, string, string, daemon.SessionSpec) (protocol.Session, error) {
+	return protocol.Session{}, errNoSessions
+}
+
+func (b *Backend) AttachSession(context.Context, string, string, string, daemon.TTY) error {
+	return errNoSessions
+}
+
+func (b *Backend) SessionHistory(context.Context, string, string, string, io.Writer) error {
+	return errNoSessions
+}
+
+var errNoSessions = protocol.NewError(protocol.ErrUnsupported, "the in-memory Backend runs no Sessions")

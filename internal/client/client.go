@@ -92,3 +92,11 @@ func (c *Client) GetSandbox(ctx context.Context, name string) (protocol.Sandbox,
 func (c *Client) KillSandbox(ctx context.Context, name string) error {
 	return c.rpc.Call(ctx, protocol.MethodSandboxKill, protocol.SandboxRef{Name: name}, nil)
 }
+
+func (c *Client) ListSessions(ctx context.Context, sandbox string) ([]protocol.Session, error) {
+	var res protocol.SessionListResult
+	if err := c.rpc.Call(ctx, protocol.MethodSessionList, protocol.SandboxRef{Name: sandbox}, &res); err != nil {
+		return nil, err
+	}
+	return res.Sessions, nil
+}

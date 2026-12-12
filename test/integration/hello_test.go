@@ -36,7 +36,7 @@ func TestListOverSSHIsEmptyAndLogsTheUser(t *testing.T) {
 }
 
 func TestUserOutsideTheRsandGroupIsRejected(t *testing.T) {
-	outsider := transport.LocalExec("ssh", testhost.Host(), "sudo", "-u", testhost.Outsider, "rsand-server", "--stdio")
+	outsider := transport.LocalExec("ssh", testhost.Host(), "sudo", "-u", testhost.Outsider, "rsand-server")
 	_, err := client.Connect(t.Context(), outsider)
 	if err == nil || !strings.Contains(err.Error(), "not in the rsand group") {
 		t.Fatalf("Connect as %s: err = %v, want rejection", testhost.Outsider, err)

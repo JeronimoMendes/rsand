@@ -13,16 +13,18 @@ import (
 
 type connectFunc func(*cobra.Command) (*client.Client, error)
 
-func createCmd(connect connectFunc) *cobra.Command {
+func createCmd(connect connectFunc, attach attachFunc) *cobra.Command {
 	var params protocol.SandboxCreateParams
 	var detach bool
 	cmd := &cobra.Command{
-		Use:   "create",
-		Short: "Create a Sandbox",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if !detach {
-				return errors.New("attaching isn't supported yet: pass --detach")
+		Use:   "create [-- <cmd>...]",
+		Short: "Create a Sandbox and attach to a Session in it",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 && cmd.ArgsLenAtDash() != 0 {
+				return errors.New("put the Session's command after --, e.g. rsand create -- claude")
+			}
+			if detach && len(args) > 0 {
+				return errors.New("--detach starts no Session: drop -- <cmd>")
 			}
 			c, err := connect(cmd)
 			if err != nil {
@@ -41,7 +43,11 @@ func createCmd(connect connectFunc) *cobra.Command {
 				return err
 			}
 			_, _ = fmt.Fprintf(out, "Created %s, expires in %s.\n", s.Name, time.Until(s.ExpiresAt).Round(time.Minute))
-			return nil
+			if detach {
+				return nil
+			}
+			_ = c.Close()
+			return attach(cmd, true, newSessionArgs(s.Name, args)...)
 		},
 	}
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "create the Sandbox without attaching to it")

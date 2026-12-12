@@ -14,6 +14,7 @@ const (
 	MethodSandboxList   = "sandbox.list"
 	MethodSandboxGet    = "sandbox.get"
 	MethodSandboxKill   = "sandbox.kill"
+	MethodSessionList   = "session.list"
 
 	// NotifySandboxProgress is sent by the Server while sandbox.create runs.
 	NotifySandboxProgress = "sandbox.progress"
@@ -112,4 +113,8 @@ type SandboxProgress struct {
 // SandboxRef names one of the caller's Sandboxes.
 type SandboxRef struct {
 	Name string `json:"name"`
+}
+
+type SessionListResult struct {
+	Sessions []Session `json:"sessions"`
 }

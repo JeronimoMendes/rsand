@@ -53,7 +53,7 @@ func connect(t *testing.T) *client.Client {
 	go func() { _ = d.Serve(ctx, ln) }()
 	t.Setenv("RSAND_SOCKET", socket)
 
-	c, err := client.Connect(ctx, transport.LocalExec(bin, "--stdio"))
+	c, err := client.Connect(ctx, transport.LocalExec(bin))
 	if err != nil {
 		t.Fatal(err)
 	}

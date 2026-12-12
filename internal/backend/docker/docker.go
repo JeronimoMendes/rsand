@@ -45,6 +45,8 @@ type Config struct {
 	BaseImage string
 	// Runtime is the OCI runtime Sandboxes run under.
 	Runtime string
+	// TmuxBinary is a static tmux, mounted into Sandboxes to run Sessions.
+	TmuxBinary string
 }
 
 type Backend struct {
@@ -64,6 +66,12 @@ func New(cfg Config) (*Backend, error) {
 		return nil, err
 	}
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "sandboxes"), 0o700); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(cfg.TmuxBinary); err != nil {
+		return nil, fmt.Errorf("tmux for Sessions: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg.DataDir, "tmux.conf"), tmuxConf, 0o644); err != nil {
 		return nil, err
 	}
 	return &Backend{cfg: cfg, docker: cli, booting: map[string]bool{}}, nil
@@ -134,6 +142,8 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 			Mounts: []mount.Mount{
 				{Type: mount.TypeBind, Source: workspace, Target: "/workspace"},
 				{Type: mount.TypeBind, Source: dockerData, Target: "/var/lib/docker"},
+				{Type: mount.TypeBind, Source: b.cfg.TmuxBinary, Target: tmuxBinPath, ReadOnly: true},
+				{Type: mount.TypeBind, Source: filepath.Join(b.cfg.DataDir, "tmux.conf"), Target: tmuxConfPath, ReadOnly: true},
 			},
 			Resources: container.Resources{
 				NanoCPUs:   int64(spec.Resources.CPU) * 1e9,
@@ -189,7 +199,13 @@ func (b *Backend) startDocker(ctx context.Context, id string) error {
 // exec runs cmd in container id as user and returns its combined output,
 // failing if it exits non-zero.
 func (b *Backend) exec(ctx context.Context, id, user string, cmd ...string) (string, error) {
-	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{User: user, Cmd: cmd, AttachStdout: true, AttachStderr: true})
+	return b.run(ctx, id, client.ExecCreateOptions{User: user, Cmd: cmd})
+}
+
+func (b *Backend) run(ctx context.Context, id string, opts client.ExecCreateOptions) (string, error) {
+	opts.AttachStdout, opts.AttachStderr = true, true
+	cmd := opts.Cmd
+	ex, err := b.docker.ExecCreate(ctx, id, opts)
 	if err != nil {
 		return "", err
 	}
@@ -239,7 +255,13 @@ func (b *Backend) GetSandbox(ctx context.Context, owner, name string) (protocol.
 	if err != nil {
 		return protocol.Sandbox{}, err
 	}
-	return b.sandbox(c), nil
+	s := b.sandbox(c)
+	if s.Status == protocol.StatusRunning {
+		if sessions, err := b.sessions(ctx, c.ID); err == nil {
+			s.Sessions = sessions
+		}
+	}
+	return s, nil
 }
 
 func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {

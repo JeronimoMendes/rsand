@@ -3,16 +3,20 @@
 package daemon
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"time"
 
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
 	"github.com/JeronimoMendes/rsand/internal/peercred"
+	"github.com/JeronimoMendes/rsand/internal/stream"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
@@ -30,6 +34,33 @@ type Backend interface {
 	// KillSandbox destroys the Sandbox along with its workspace and inner
 	// Docker data.
 	KillSandbox(ctx context.Context, owner, name string) error
+
+	// ListSessions lists a running Sandbox's Sessions.
+	ListSessions(ctx context.Context, owner, sandbox string) ([]protocol.Session, error)
+	// StartSession starts a detached Session, returning name_taken if one
+	// named spec.Name exists.
+	StartSession(ctx context.Context, owner, sandbox string, spec SessionSpec) (protocol.Session, error)
+	// AttachSession connects tty to a Session until the Session ends or
+	// tty.In does. Other clients and the Session keep running.
+	AttachSession(ctx context.Context, owner, sandbox, session string, tty TTY) error
+	// SessionHistory writes a Session's scrollback to w.
+	SessionHistory(ctx context.Context, owner, sandbox, session string, w io.Writer) error
+}
+
+type SessionSpec struct {
+	Name string
+	// Command runs in the Session; empty means the Sandbox user's shell.
+	Command []string
+	Size    stream.Size
+}
+
+// TTY is one client's terminal.
+type TTY struct {
+	In     io.Reader
+	Out    io.Writer
+	Term   string
+	Size   stream.Size
+	Resize <-chan stream.Size
 }
 
 // SandboxSpec is everything the Server decided about a new Sandbox.
@@ -98,7 +129,21 @@ func (d *Daemon) serveConn(ctx context.Context, conn *net.UnixConn) {
 		return
 	}
 	log.Info("connected")
-	if err := jsonrpc.Serve(ctx, conn, d.handler(u.Username, log)); err != nil {
+	r := bufio.NewReader(conn)
+	first, err := r.ReadBytes('\n')
+	if err != nil {
+		return
+	}
+	var req protocol.Request
+	if json.Unmarshal(first, &req) == nil && req.Method == stream.MethodAttach {
+		d.attach(ctx, u.Username, log, conn, r, req)
+		return
+	}
+	rw := struct {
+		io.Reader
+		io.Writer
+	}{io.MultiReader(bytes.NewReader(first), r), conn}
+	if err := jsonrpc.Serve(ctx, rw, d.handler(u.Username, log)); err != nil {
 		log.Error("connection", "err", err)
 	}
 }
@@ -153,6 +198,16 @@ func (d *Daemon) call(ctx context.Context, user, method string, params json.RawM
 			return nil, err
 		}
 		return struct{}{}, d.backend.KillSandbox(ctx, user, p.Name)
+	case protocol.MethodSessionList:
+		var p protocol.SandboxRef
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		sessions, err := d.backend.ListSessions(ctx, user, p.Name)
+		if sessions == nil {
+			sessions = []protocol.Session{}
+		}
+		return protocol.SessionListResult{Sessions: sessions}, err
 	}
 	return nil, &protocol.Error{Code: protocol.CodeMethodNotFound, Message: "unknown method " + method}
 }

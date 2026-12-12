@@ -1,0 +1,157 @@
+package docker
+
+import (
+	"context"
+	_ "embed"
+	"errors"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/moby/moby/client"
+
+	"github.com/JeronimoMendes/rsand/internal/daemon"
+	"github.com/JeronimoMendes/rsand/protocol"
+)
+
+//go:embed tmux.conf
+var tmuxConf []byte
+
+const (
+	tmuxBinPath  = "/opt/rsand/bin/tmux"
+	tmuxConfPath = "/opt/rsand/tmux.conf"
+)
+
+var sessionEnv = []string{"LANG=C.UTF-8", "TERMINFO_DIRS=/usr/share/terminfo:/lib/terminfo:/etc/terminfo"}
+
+func tmuxCmd(args ...string) []string {
+	return append([]string{tmuxBinPath, "-L", "rsand", "-f", tmuxConfPath, "-u"}, args...)
+}
+
+// tmux runs a tmux command in a Sandbox as the Sandbox user.
+func (b *Backend) tmux(ctx context.Context, id string, args ...string) (string, error) {
+	return b.run(ctx, id, client.ExecCreateOptions{User: sandboxUser, Env: sessionEnv, Cmd: tmuxCmd(args...)})
+}
+
+func (b *Backend) runningSandbox(ctx context.Context, owner, name string) (string, error) {
+	c, err := b.inspect(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	if b.status(name, c.State) != protocol.StatusRunning {
+		return "", protocol.NewError(protocol.ErrBusy, name+" is not running")
+	}
+	return c.ID, nil
+}
+
+func (b *Backend) ListSessions(ctx context.Context, owner, sandbox string) ([]protocol.Session, error) {
+	id, err := b.runningSandbox(ctx, owner, sandbox)
+	if err != nil {
+		return nil, err
+	}
+	return b.sessions(ctx, id)
+}
+
+func (b *Backend) sessions(ctx context.Context, id string) ([]protocol.Session, error) {
+	out, err := b.tmux(ctx, id, "list-sessions", "-F", "#{session_name}|#{session_created}|#{session_attached}|#{@rsand-command}")
+	if err != nil {
+		if strings.Contains(out, "no server running") || strings.Contains(out, "error connecting") {
+			return []protocol.Session{}, nil
+		}
+		return nil, errors.Join(err, errors.New(out))
+	}
+	sessions := []protocol.Session{}
+	for line := range strings.Lines(out) {
+		f := strings.SplitN(strings.TrimSuffix(line, "\n"), "|", 4)
+		if len(f) != 4 {
+			continue
+		}
+		created, _ := strconv.ParseInt(f[1], 10, 64)
+		attached, _ := strconv.Atoi(f[2])
+		sessions = append(sessions, protocol.Session{Name: f[0], Command: f[3], CreatedAt: time.Unix(created, 0).UTC(), Attached: attached})
+	}
+	return sessions, nil
+}
+
+func (b *Backend) StartSession(ctx context.Context, owner, sandbox string, spec daemon.SessionSpec) (protocol.Session, error) {
+	id, err := b.runningSandbox(ctx, owner, sandbox)
+	if err != nil {
+		return protocol.Session{}, err
+	}
+	command := strings.Join(spec.Command, " ")
+	args := []string{"new-session", "-d", "-s", spec.Name, "-c", "/workspace"}
+	if spec.Size.Rows > 0 && spec.Size.Cols > 0 {
+		args = append(args, "-x", strconv.Itoa(int(spec.Size.Cols)), "-y", strconv.Itoa(int(spec.Size.Rows)))
+	}
+	if len(spec.Command) > 0 {
+		args = append(append(args, "--"), spec.Command...)
+	}
+	if out, err := b.tmux(ctx, id, append(args, ";", "set-option", "@rsand-command", command)...); err != nil {
+		if strings.Contains(out, "duplicate session") {
+			return protocol.Session{}, protocol.NewError(protocol.ErrNameTaken, "a Session named "+spec.Name+" already exists")
+		}
+		return protocol.Session{}, errors.Join(err, errors.New(out))
+	}
+	return protocol.Session{Name: spec.Name, Command: command, CreatedAt: time.Now().UTC().Truncate(time.Second)}, nil
+}
+
+func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session string, tty daemon.TTY) error {
+	id, err := b.runningSandbox(ctx, owner, sandbox)
+	if err != nil {
+		return err
+	}
+	term := tty.Term
+	if term == "" {
+		term = "xterm-256color"
+	}
+	size := client.ConsoleSize{Height: uint(tty.Size.Rows), Width: uint(tty.Size.Cols)}
+	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
+		User:         sandboxUser,
+		TTY:          true,
+		AttachStdin:  true,
+		AttachStdout: true,
+		AttachStderr: true,
+		ConsoleSize:  size,
+		Env:          append([]string{"TERM=" + term}, sessionEnv...),
+		Cmd:          tmuxCmd("attach-session", "-t", "="+session),
+	})
+	if err != nil {
+		return err
+	}
+	att, err := b.docker.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{TTY: true, ConsoleSize: size})
+	if err != nil {
+		return err
+	}
+	defer att.Close()
+
+	go func() {
+		for {
+			select {
+			case s := <-tty.Resize:
+				_, _ = b.docker.ExecResize(ctx, ex.ID, client.ExecResizeOptions{Height: uint(s.Rows), Width: uint(s.Cols)})
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		_, _ = io.Copy(att.Conn, tty.In)
+		att.Close()
+	}()
+	_, err = io.Copy(tty.Out, att.Reader)
+	return err
+}
+
+func (b *Backend) SessionHistory(ctx context.Context, owner, sandbox, session string, w io.Writer) error {
+	id, err := b.runningSandbox(ctx, owner, sandbox)
+	if err != nil {
+		return err
+	}
+	out, err := b.tmux(ctx, id, "capture-pane", "-p", "-J", "-S", "-", "-E", "-", "-t", "="+session+":")
+	if err != nil {
+		return errors.Join(err, errors.New(out))
+	}
+	_, err = io.WriteString(w, out)
+	return err
+}

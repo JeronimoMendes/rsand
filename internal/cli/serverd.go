@@ -24,8 +24,9 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 	group := root.Flags().String("group", "rsand", "Unix group whose members are Users")
 	dataDir := root.Flags().String("data-dir", "/var/lib/rsand", "where Sandboxes keep their workspace and inner Docker data")
 	baseImage := root.Flags().String("base-image", "rsand/base:latest", "the image Sandboxes are created from")
+	tmux := root.Flags().String("tmux", "/usr/lib/rsand/tmux", "a static tmux binary, mounted into Sandboxes to run Sessions")
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
-		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage})
+		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage, TmuxBinary: *tmux})
 		if err != nil {
 			return err
 		}
