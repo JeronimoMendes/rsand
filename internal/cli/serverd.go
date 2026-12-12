@@ -44,6 +44,9 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 		context.AfterFunc(ctx, func() { _ = ln.Close() })
 
 		log := slog.New(slog.NewTextHandler(stderr, nil))
+		if err := backend.Restart(ctx, log); err != nil {
+			return err
+		}
 		d := daemon.New(daemon.Config{
 			Name:   *name,
 			Group:  *group,

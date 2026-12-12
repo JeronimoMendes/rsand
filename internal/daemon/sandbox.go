@@ -48,8 +48,11 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 		if p.Name == "" && attempt < 10 && protocol.CodeOf(err) == protocol.ErrNameTaken {
 			continue
 		}
-		if err == nil {
+		switch {
+		case err == nil:
 			progress(protocol.StatusRunning, "")
+		case protocol.CodeOf(err) == protocol.ErrBootFailed:
+			progress(protocol.StatusBootFailed, err.Error())
 		}
 		return s, err
 	}
