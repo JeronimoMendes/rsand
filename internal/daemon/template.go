@@ -8,6 +8,7 @@ import (
 )
 
 // TemplateBackend is the optional Backend extension for shared Templates.
+// Such Backends honor SandboxSpec.Template in CreateSandbox.
 type TemplateBackend interface {
 	SaveSandbox(ctx context.Context, owner, name, template string, replace bool) (protocol.Template, error)
 	ListTemplates(ctx context.Context) ([]protocol.Template, error)

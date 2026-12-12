@@ -61,6 +61,7 @@ docker pull busybox:1.37 && docker tag busybox:1.37 rsand-test/local-service &&
 printf 'services:\n  svc:\n    image: rsand-test/local-service\n    pull_policy: never\n    command: sleep infinity\n' >compose.yaml &&
 printf '#!/bin/sh\ncd /workspace && docker compose up -d\n' >.rsand/boot && chmod +x .rsand/boot && .rsand/boot`)
 	sh("tpl-src", "0", "touch /opt/installed")
+	sh("tpl-src", "rsand", `touch "$HOME/template-private"`)
 	testhost.Run(t, "docker", "exec", "-d", "-u", "rsand", "rsand-tpl-src", "sleep", "4242")
 	process := `ps -C sleep -o pid=,args= | awk '$3==4242 {print $1}'`
 	pid := sh("tpl-src", "0", process)
@@ -107,6 +108,7 @@ printf '#!/bin/sh\ncd /workspace && docker compose up -d\n' >.rsand/boot && chmo
 	if got := servicesUp("tpl-peer"); !strings.Contains(got, "svc") {
 		t.Fatalf("peer's Sandbox from Template svc has no inner service up: %q", got)
 	}
+	sh("tpl-peer", "rsand", `if [ -e "$HOME/template-private" ]; then echo "the source User's home was included in the Template"; exit 1; fi`)
 	if _, err := peer.SaveSandbox(t.Context(), "tpl-peer", "svc", true); protocol.CodeOf(err) != protocol.ErrNameTaken {
 		t.Fatalf("peer saving over svc: err = %v, want name_taken", err)
 	}

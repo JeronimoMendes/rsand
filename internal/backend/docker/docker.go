@@ -45,6 +45,7 @@ const (
 
 	sandboxUser = "1000"
 	sandboxUID  = 1000
+	sandboxHome = "/home/rsand"
 	stopTimeout = 60
 	bootTimeout = 90 * time.Second
 	bootHook    = "/workspace/.rsand/boot"
@@ -164,12 +165,22 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 		}
 	}
 
+	// Keep home outside commits even before persistent Profiles are provisioned.
+	home := filepath.Join(dir, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chown(home, sandboxUID, sandboxUID); err != nil {
+		return "", err
+	}
+
 	pids := int64(4096)
 	res, err := b.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: containerName(spec.Name),
 		Config: &container.Config{
 			Image:    image,
 			Hostname: spec.Name,
+			Env:      []string{"HOME=" + sandboxHome},
 			Labels: map[string]string{
 				labelOwner:     spec.Owner,
 				labelName:      spec.Name,
@@ -182,6 +193,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 			Mounts: []mount.Mount{
 				{Type: mount.TypeBind, Source: workspace, Target: "/workspace"},
 				{Type: mount.TypeBind, Source: dockerData, Target: "/var/lib/docker"},
+				{Type: mount.TypeBind, Source: home, Target: sandboxHome},
 			},
 			Resources: container.Resources{
 				NanoCPUs:   int64(spec.Resources.CPU) * 1e9,

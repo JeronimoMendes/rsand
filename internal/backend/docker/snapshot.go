@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/moby/moby/api/types/container"
@@ -55,6 +56,9 @@ func (b *Backend) snapshot(ctx context.Context, owner, name, image, dest string)
 	s := b.sandbox(c)
 	if s.Status != protocol.StatusRunning && s.Status != protocol.StatusBootFailed {
 		return source, sandboxBusy(name)
+	}
+	if !slices.ContainsFunc(c.Mounts, func(m container.MountPoint) bool { return m.Destination == sandboxHome }) {
+		return source, protocol.NewError(protocol.ErrUnsupported, "recreate Sandbox "+name+" before saving it: its home is not mounted")
 	}
 	b.setPhase(name, protocol.StatusPaused)
 	previous := protocol.SandboxStatus("")
