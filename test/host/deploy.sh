@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Server binaries and runs rsand-serverd on the test Host as a
-# systemd unit. Stopgap until `rsand-server install` replaces it.
+# Installs this tree's Server and prepares the test accounts.
 set -euo pipefail
 
 host="${RSAND_TEST_HOST:-lima-rsand}"
@@ -18,36 +17,21 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$out/" ./cmd/rsand-server ./cmd/rsand-serverd)
 
-tar -C "$root/image/base" -c . | ssh "$host" docker build -q -t rsand/base:latest - >/dev/null
-
 remote="$(ssh "$host" mktemp -d)"
+trap 'rm -rf "$out"; ssh "$host" rm -rf "$remote"' EXIT
 scp -q "$out/rsand-server" "$out/rsand-serverd" "$host:$remote/"
 ssh "$host" sudo bash -s "$remote" "$outsider" "$peer" <<'EOF'
 set -euo pipefail
 remote="$1" outsider="$2" peer="$3"
-install -m 0755 "$remote/rsand-server" "$remote/rsand-serverd" /usr/local/bin/
-rm -rf "$remote"
-groupadd -f rsand
-usermod -aG rsand "$SUDO_USER"
+if ! "$remote/rsand-server" install >"$remote/install.log" 2>&1; then
+  cat "$remote/install.log" >&2
+  exit 1
+fi
+usermod -aG rsand,docker "$SUDO_USER"
 id "$outsider" >/dev/null 2>&1 || useradd --system --no-create-home "$outsider"
 id "$peer" >/dev/null 2>&1 || useradd --system --no-create-home -G rsand "$peer"
-cat >/etc/systemd/system/rsand-serverd.service <<'UNIT'
-[Unit]
-Description=rsand Server daemon
-After=network.target
-
-[Service]
-ExecStart=/usr/local/bin/rsand-serverd
-RuntimeDirectory=rsand
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable --quiet rsand-serverd
-systemctl restart rsand-serverd
-for _ in $(seq 50); do [ -S /run/rsand/rsand.sock ] && exit 0; sleep 0.1; done
-journalctl -u rsand-serverd -n 20 --no-pager >&2
-exit 1
 EOF
+if ! ssh "$host" 'id -nG | grep -qw rsand && id -nG | grep -qw docker'; then
+  # Reconnect so a pre-existing multiplexed login sees the new groups.
+  ssh -O exit "$host" 2>/dev/null || true
+fi

@@ -9,16 +9,15 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/JeronimoMendes/rsand/internal/config"
+	"github.com/JeronimoMendes/rsand/internal/install"
 	"github.com/JeronimoMendes/rsand/internal/version"
 )
-
-const defaultSocket = "/run/rsand/rsand.sock"
 
 func socketPath() string {
 	if s := os.Getenv("RSAND_SOCKET"); s != "" {
 		return s
 	}
-	return defaultSocket
+	return install.Socket
 }
 
 func loadConfig() (config.Config, error) {

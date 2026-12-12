@@ -19,6 +19,4 @@ if ! grep -qxF "$include" "$ssh_config"; then
   rm "$ssh_config.rsand.tmp"
 fi
 
-ssh "lima-$name" sudo bash -s <../host/provision.sh
-# drop the multiplexed session so new logins pick up the docker group
-ssh -O exit "lima-$name" 2>/dev/null || true
+RSAND_TEST_HOST="lima-$name" ../host/deploy.sh

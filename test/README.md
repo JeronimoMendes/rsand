@@ -19,14 +19,16 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
 - Concurrent `test:integration` runs (e.g. from parallel worktrees) take turns
   through a lock at `$TMPDIR/rsand-integration.lock`.
 - `RSAND_TEST_HOST` points the tests at another SSH alias (default `lima-rsand`).
-- Provisioning (`test/host/provision.sh`) is a stopgap until
-  `rsand-server install` replaces it.
-- Integration tests first deploy this tree's Server (`test/host/deploy.sh`,
-  also `mise run host:deploy`): it builds the Base Image (`image/base`) on the
-  Host as `rsand/base:latest`, installs `rsand-server` and `rsand-serverd`
-  in `/usr/local/bin`, runs the daemon as the `rsand-serverd` systemd unit,
-  adds the SSH login to the `rsand` group and creates `rsand-outsider`, an
-  account outside it. Daemon logs: `ssh lima-rsand journalctl -u rsand-serverd`.
+- `vm:up` and integration tests deploy this tree's Server (`test/host/deploy.sh`,
+  also `mise run host:deploy`) via `rsand-server install`. It installs Docker
+  and Sysbox as needed, builds the Base Image locally for now, and enables
+  `rsand-serverd`. A non-interactive install uses full copies if the data
+  filesystem lacks reflinks; use `--xfs-size` on a fresh Host to select XFS.
+  Install leaves `/etc/rsand/server.yaml` unset (all defaults); if you create
+  it, make it root-owned with mode `0600`.
+- Deploy adds the SSH login to `rsand` and, for Host-side assertions only,
+  to `docker`. It also creates `rsand-peer` (in `rsand` only) and
+  `rsand-outsider` (outside `rsand`). Daemon logs: `ssh lima-rsand sudo journalctl -u rsand-serverd`.
   Sandboxes are containers named `rsand-<name>`; their workspace and inner
   Docker data are under `/var/lib/rsand/sandboxes/<name>`.
 - Functional tests (`test/functional`) run the daemon in-process with the
@@ -35,12 +37,12 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
 
 ## CI
 
-The `integration` job installs Sysbox on an `ubuntu-24.04` runner and runs the
-same task with `RSAND_TEST_HOST=localhost`. It hasn't run yet (no remote).
+The `integration` job sets up SSH on an `ubuntu-24.04` runner and runs the
+same task with `RSAND_TEST_HOST=localhost`, including `rsand-server install`.
+It hasn't run yet (no remote).
 
 If Sysbox turns out not to work on GitHub-hosted runners, the fallback is a
-self-hosted runner: a small Ubuntu 24.04 VM provisioned with
-`test/host/provision.sh`, labelled `sysbox`, with the job set to
+self-hosted Ubuntu 24.04 VM labelled `sysbox`, with the job set to
 `runs-on: [self-hosted, sysbox]` and limited to trusted events (push to
 `main`, `workflow_dispatch`), since self-hosted runners would otherwise run
 untrusted PR code.
