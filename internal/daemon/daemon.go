@@ -36,6 +36,10 @@ type Backend interface {
 	// KillSandbox destroys the Sandbox along with its workspace and inner
 	// Docker data.
 	KillSandbox(ctx context.Context, owner, name string) error
+	// ExtendSandbox sets the Sandbox's Expiry.
+	ExtendSandbox(ctx context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error)
+	// AllSandboxes lists every User's Sandboxes, for rebuilding state on start.
+	AllSandboxes(ctx context.Context) ([]protocol.Sandbox, error)
 	// DialSandbox connects to port on the Sandbox's interface, resolving
 	// its address now. Failures a User can act on are *protocol.Error.
 	DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error)
@@ -95,6 +99,7 @@ type Daemon struct {
 	cfg     Config
 	backend Backend
 	log     *slog.Logger
+	timers  timers
 
 	mu       sync.Mutex
 	creating map[string]int // per owner, Sandboxes being created
@@ -217,7 +222,17 @@ func (d *Daemon) call(ctx context.Context, user, method string, params json.RawM
 		if err := decode(params, &p); err != nil {
 			return nil, err
 		}
-		return struct{}{}, d.backend.KillSandbox(ctx, user, p.Name)
+		if err := d.backend.KillSandbox(ctx, user, p.Name); err != nil {
+			return nil, err
+		}
+		d.timers.cancel(user, p.Name)
+		return struct{}{}, nil
+	case protocol.MethodSandboxExtend:
+		var p protocol.SandboxExtendParams
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		return d.extend(ctx, user, p)
 	case protocol.MethodSessionList:
 		var p protocol.SandboxRef
 		if err := decode(params, &p); err != nil {

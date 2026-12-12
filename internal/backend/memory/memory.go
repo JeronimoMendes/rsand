@@ -79,6 +79,23 @@ func (b *Backend) KillSandbox(_ context.Context, owner, name string) error {
 	return nil
 }
 
+func (b *Backend) ExtendSandbox(_ context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i, err := b.owned(owner, name)
+	if err != nil {
+		return protocol.Sandbox{}, err
+	}
+	b.sandboxes[i].ExpiresAt = expiresAt
+	return b.sandboxes[i], nil
+}
+
+func (b *Backend) AllSandboxes(context.Context) ([]protocol.Sandbox, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.sandboxes), nil
+}
+
 // DialSandbox treats the Host's loopback as every Sandbox's interface.
 func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error) {
 	if _, err := b.GetSandbox(ctx, owner, name); err != nil {

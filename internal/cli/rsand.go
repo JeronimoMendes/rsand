@@ -5,7 +5,6 @@ import (
 	"io"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/spf13/cobra"
 
@@ -20,20 +19,24 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 	var server string
 	root.PersistentFlags().StringVar(&server, "server", "", "the Server to use (an rsand.yaml or ~/.ssh/config alias)")
 
-	resolve := func() (config.Config, transport.Transport, error) {
+	resolve := func() (config.Server, config.DetachKey, error) {
 		cfg, err := loadConfig()
 		if err != nil {
-			return cfg, nil, err
+			return config.Server{}, config.DetachKey{}, err
 		}
 		srv, err := cfg.Server(server)
-		if err != nil {
-			return cfg, nil, err
-		}
-		return cfg, transport.SSH(srv.Host), nil
+		return srv, cfg.DetachKey, err
+	}
+	serverConfig := func() (config.Server, error) {
+		srv, _, err := resolve()
+		return srv, err
 	}
 	serverTransport := func() (transport.Transport, error) {
-		_, t, err := resolve()
-		return t, err
+		srv, err := serverConfig()
+		if err != nil {
+			return nil, err
+		}
+		return transport.SSH(srv.Host), nil
 	}
 	connect := func(cmd *cobra.Command) (*client.Client, error) {
 		t, err := serverTransport()
@@ -43,13 +46,13 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 		return client.Connect(cmd.Context(), t)
 	}
 	attach := func(cmd *cobra.Command, tty bool, args ...string) error {
-		cfg, t, err := resolve()
+		srv, key, err := resolve()
 		if err != nil {
 			return err
 		}
-		c := t.Attach(cmd.Context(), tty, args...)
+		c := transport.SSH(srv.Host).Attach(cmd.Context(), tty, args...)
 		if tty {
-			return runAttached(c, cfg.DetachKey, cmd.OutOrStdout(), cmd.ErrOrStderr())
+			return runAttached(c, key, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		}
 		c.Stdout, c.Stderr = cmd.OutOrStdout(), cmd.ErrOrStderr()
 		return c.Run()
@@ -76,12 +79,12 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
 			_, _ = fmt.Fprintln(w, "NAME\tSTATUS\tEXPIRES IN\tSESSIONS")
 			for _, s := range sandboxes {
-				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, s.Status, time.Until(s.ExpiresAt).Round(time.Minute), sessionSummary(s.Sessions))
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, s.Status, untilExpiry(s), sessionSummary(s.Sessions))
 			}
 			return w.Flush()
 		},
 	})
-	root.AddCommand(createCmd(connect, attach), killCmd(connect), attachCmd(connect, attach), forwardCmd(serverTransport))
+	root.AddCommand(createCmd(connect, attach, serverConfig), killCmd(connect), attachCmd(connect, attach), extendCmd(connect, serverConfig), forwardCmd(serverTransport))
 	return execute(root, args, stdout, stderr)
 }
 

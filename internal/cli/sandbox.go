@@ -14,14 +14,48 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/JeronimoMendes/rsand/internal/client"
+	"github.com/JeronimoMendes/rsand/internal/config"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
 type connectFunc func(*cobra.Command) (*client.Client, error)
 
-func createCmd(connect connectFunc, attach attachFunc) *cobra.Command {
+// requestTTL is the TTL to ask the Server for: --ttl, else the Server's ttl
+// in rsand.yaml, else empty for the Server's default.
+func requestTTL(flag time.Duration, serverConfig func() (config.Server, error)) (string, error) {
+	if flag == 0 {
+		srv, err := serverConfig()
+		if err != nil {
+			return "", err
+		}
+		flag = srv.TTL
+	}
+	if flag == 0 {
+		return "", nil
+	}
+	return flag.String(), nil
+}
+
+func reportClamp(out io.Writer, limits protocol.Limits, requested string) {
+	ttl, err1 := time.ParseDuration(requested)
+	limit, err2 := time.ParseDuration(limits.MaxTTL)
+	if err1 == nil && err2 == nil && ttl > limit {
+		_, _ = fmt.Fprintf(out, "TTL clamped to %s.\n", limits.MaxTTL)
+	}
+}
+
+func untilExpiry(s protocol.Sandbox) time.Duration {
+	d := time.Until(s.ExpiresAt)
+	if d < time.Minute {
+		return d.Round(time.Second)
+	}
+	return d.Round(time.Minute)
+}
+
+func createCmd(connect connectFunc, attach attachFunc, serverConfig func() (config.Server, error)) *cobra.Command {
 	var params protocol.SandboxCreateParams
 	var detach bool
+	var ttl time.Duration
 	cmd := &cobra.Command{
 		Use:   "create [-- <cmd>...]",
 		Short: "Create a Sandbox and attach to a Session in it",
@@ -31,6 +65,10 @@ func createCmd(connect connectFunc, attach attachFunc) *cobra.Command {
 			}
 			if detach && len(args) > 0 {
 				return errors.New("--detach starts no Session: drop -- <cmd>")
+			}
+			var err error
+			if params.TTL, err = requestTTL(ttl, serverConfig); err != nil {
+				return err
 			}
 			c, err := connect(cmd)
 			if err != nil {
@@ -48,7 +86,8 @@ func createCmd(connect connectFunc, attach attachFunc) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			_, _ = fmt.Fprintf(out, "Created %s, expires in %s.\n", s.Name, time.Until(s.ExpiresAt).Round(time.Minute))
+			reportClamp(out, c.Hello.Limits, params.TTL)
+			_, _ = fmt.Fprintf(out, "Created %s, expires in %s.\n", s.Name, untilExpiry(s))
 			if detach {
 				return nil
 			}
@@ -58,9 +97,44 @@ func createCmd(connect connectFunc, attach attachFunc) *cobra.Command {
 	}
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "create the Sandbox without attaching to it")
 	cmd.Flags().StringVar(&params.Name, "name", "", "name the Sandbox instead of letting the Server pick")
+	cmd.Flags().DurationVar(&ttl, "ttl", 0, "how long the Sandbox lives, clamped to the Server's maximum (default: the Server's)")
 	cmd.Flags().StringVar(&params.Image, "image", "", "start from this image instead of the Server's Base Image")
 	cmd.Flags().IntVar(&params.CPU, "cpu", 0, "CPUs for the Sandbox (default: the Server's cap)")
 	cmd.Flags().StringVar(&params.Memory, "memory", "", "memory for the Sandbox, e.g. 4g (default: the Server's cap)")
+	return cmd
+}
+
+func extendCmd(connect connectFunc, serverConfig func() (config.Server, error)) *cobra.Command {
+	var ttl time.Duration
+	cmd := &cobra.Command{
+		Use:   "extend [sandbox]",
+		Short: "Set a Sandbox's Expiry to now + TTL",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			params := protocol.SandboxExtendParams{}
+			var err error
+			if params.TTL, err = requestTTL(ttl, serverConfig); err != nil {
+				return err
+			}
+			c, err := connect(cmd)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = c.Close() }()
+			if params.Name, err = chooseSandbox(cmd, c, args); err != nil {
+				return err
+			}
+			s, err := c.ExtendSandbox(cmd.Context(), params)
+			if err != nil {
+				return err
+			}
+			out := cmd.OutOrStdout()
+			reportClamp(out, c.Hello.Limits, params.TTL)
+			_, _ = fmt.Fprintf(out, "Extended %s, expires in %s.\n", s.Name, untilExpiry(s))
+			return nil
+		},
+	}
+	cmd.Flags().DurationVar(&ttl, "ttl", 0, "the new TTL from now, clamped to the Server's maximum (default: the Server's)")
 	return cmd
 }
 
