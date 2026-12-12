@@ -318,10 +318,16 @@ func (b *Backend) destroy(ctx context.Context, name string) error {
 
 func (b *Backend) inspect(ctx context.Context, owner, name string) (container.InspectResponse, error) {
 	res, err := b.docker.ContainerInspect(ctx, containerName(name), client.ContainerInspectOptions{})
-	if cerrdefs.IsNotFound(err) || err == nil && res.Container.Config.Labels[labelOwner] != owner {
+	if cerrdefs.IsNotFound(err) {
 		return container.InspectResponse{}, protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+name)
 	}
-	return res.Container, err
+	if err != nil {
+		return container.InspectResponse{}, err
+	}
+	if res.Container.Config.Labels[labelOwner] != owner {
+		return container.InspectResponse{}, protocol.NewError(protocol.ErrForbidden, "Sandbox "+name+" belongs to another User")
+	}
+	return res.Container, nil
 }
 
 func (b *Backend) setBooting(name string, booting bool) {
