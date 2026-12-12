@@ -14,6 +14,7 @@ const (
 	MethodSandboxList   = "sandbox.list"
 	MethodSandboxGet    = "sandbox.get"
 	MethodSandboxKill   = "sandbox.kill"
+	MethodSandboxExtend = "sandbox.extend"
 
 	// StreamDial opens a dial stream: once the Server answers it, the
 	// connection carries raw bytes to a port on the Sandbox's interface.
@@ -103,6 +104,9 @@ type SandboxListResult struct {
 
 type SandboxCreateParams struct {
 	Name string `json:"name,omitempty"`
+	// TTL is a Go duration ("8h"). The Server clamps it to max_ttl and uses
+	// default_ttl when it is empty.
+	TTL string `json:"ttl,omitempty"`
 	// Image is an outer image to start from instead of the Base Image.
 	Image string `json:"image,omitempty"`
 	// CPU and Memory default to the Server's caps.
@@ -116,6 +120,13 @@ type SandboxProgress struct {
 	Name    string        `json:"name"`
 	Status  SandboxStatus `json:"status"`
 	Message string        `json:"message,omitempty"`
+}
+
+// SandboxExtendParams sets a Sandbox's Expiry to now + TTL, with TTL treated
+// as in SandboxCreateParams.
+type SandboxExtendParams struct {
+	Name string `json:"name"`
+	TTL  string `json:"ttl,omitempty"`
 }
 
 type DialParams struct {
