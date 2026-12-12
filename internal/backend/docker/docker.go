@@ -69,6 +69,9 @@ type Backend struct {
 	// phase is booting or boot_failed for Sandboxes whose last boot is in
 	// progress or failed.
 	phase map[string]protocol.SandboxStatus
+	// operations excludes concurrent snapshot and destroy on a Sandbox.
+	operations map[string]bool
+	templateMu sync.RWMutex
 }
 
 func New(cfg Config) (*Backend, error) {
@@ -79,10 +82,12 @@ func New(cfg Config) (*Backend, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "sandboxes"), 0o700); err != nil {
-		return nil, err
+	for _, dir := range []string{"sandboxes", "templates"} {
+		if err := os.MkdirAll(filepath.Join(cfg.DataDir, dir), 0o700); err != nil {
+			return nil, err
+		}
 	}
-	return &Backend{cfg: cfg, docker: cli, phase: map[string]protocol.SandboxStatus{}}, nil
+	return &Backend{cfg: cfg, docker: cli, phase: map[string]protocol.SandboxStatus{}, operations: map[string]bool{}}, nil
 }
 
 func containerName(name string) string { return "rsand-" + name }
@@ -106,14 +111,18 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 	}
 	progress(protocol.StatusCreating, "")
 
-	err = b.create(ctx, spec, memory, progress)
+	id, err := b.createContainer(ctx, spec, memory, progress)
+	if err != nil {
+		return protocol.Sandbox{}, errors.Join(err, os.RemoveAll(dir))
+	}
+	b.setPhase(spec.Name, protocol.StatusBooting)
+	if _, err := b.docker.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+		b.setPhase(spec.Name, "")
+		return protocol.Sandbox{}, errors.Join(err, b.destroy(context.WithoutCancel(ctx), spec.Name))
+	}
+	err = b.boot(ctx, spec.Name, progress)
 	if err != nil && protocol.CodeOf(err) != protocol.ErrBootFailed {
-		cleanup := func() error { return b.destroy(context.WithoutCancel(ctx), spec.Name) }
-		if protocol.CodeOf(err) == protocol.ErrNameTaken {
-			// The container is someone else's; only the directory is ours.
-			cleanup = func() error { return os.RemoveAll(dir) }
-		}
-		return protocol.Sandbox{}, errors.Join(err, cleanup())
+		return protocol.Sandbox{}, errors.Join(err, b.destroy(context.WithoutCancel(ctx), spec.Name))
 	}
 	s, getErr := b.GetSandbox(ctx, spec.Owner, spec.Name)
 	if getErr != nil {
@@ -122,22 +131,36 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 	return s, err
 }
 
-func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory int64, progress daemon.Progress) error {
+func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, memory int64, progress daemon.Progress) (string, error) {
 	dir := b.sandboxDir(spec.Name)
 	workspace, dockerData := filepath.Join(dir, "workspace"), filepath.Join(dir, "docker")
-	for _, d := range []string{workspace, dockerData} {
-		if err := os.Mkdir(d, 0o755); err != nil {
-			return err
-		}
-	}
-	if err := os.Chown(workspace, sandboxUID, sandboxUID); err != nil {
-		return err
-	}
-
 	image := cmp.Or(spec.Image, b.cfg.BaseImage)
-	if spec.Image != "" {
-		if err := b.ensureImage(ctx, image, progress); err != nil {
-			return err
+	source := "image:" + image
+	if spec.Template != "" {
+		// Keep the Template's image and files until ContainerCreate has used them.
+		b.templateMu.RLock()
+		defer b.templateMu.RUnlock()
+		t, err := b.readTemplate(spec.Template)
+		if err != nil {
+			return "", err
+		}
+		if err := copySnapshotData(ctx, t.dir, dir); err != nil {
+			return "", err
+		}
+		image, source = t.image(), "template:"+spec.Template
+	} else {
+		for _, d := range []string{workspace, dockerData} {
+			if err := os.Mkdir(d, 0o755); err != nil {
+				return "", err
+			}
+		}
+		if err := os.Chown(workspace, sandboxUID, sandboxUID); err != nil {
+			return "", err
+		}
+		if spec.Image != "" {
+			if err := b.ensureImage(ctx, image, progress); err != nil {
+				return "", err
+			}
 		}
 	}
 
@@ -151,7 +174,7 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 				labelOwner:     spec.Owner,
 				labelName:      spec.Name,
 				labelExpiresAt: spec.ExpiresAt.UTC().Format(time.RFC3339),
-				labelSource:    "image:" + image,
+				labelSource:    source,
 			},
 		},
 		HostConfig: &container.HostConfig{
@@ -169,17 +192,9 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 		},
 	})
 	if cerrdefs.IsConflict(err) {
-		return protocol.NewError(protocol.ErrNameTaken, "a Sandbox named "+spec.Name+" already exists")
+		return "", protocol.NewError(protocol.ErrNameTaken, "a Sandbox named "+spec.Name+" already exists")
 	}
-	if err != nil {
-		return err
-	}
-	b.setPhase(spec.Name, protocol.StatusBooting)
-	if _, err := b.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
-		b.setPhase(spec.Name, "")
-		return err
-	}
-	return b.boot(ctx, spec.Name, progress)
+	return res.ID, err
 }
 
 // Restart boots every Sandbox again, starting its container if the Host
@@ -401,8 +416,13 @@ func (b *Backend) GetSandbox(ctx context.Context, owner, name string) (protocol.
 }
 
 func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {
-	if _, err := b.inspect(ctx, owner, name); err != nil {
+	c, unlock, err := b.beginSandboxOperation(ctx, owner, name)
+	if err != nil {
 		return err
+	}
+	defer unlock()
+	if c.State.Paused {
+		return sandboxBusy(name)
 	}
 	return b.destroy(ctx, name)
 }
@@ -411,6 +431,9 @@ func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int)
 	c, err := b.inspect(ctx, owner, name)
 	if err != nil {
 		return nil, err
+	}
+	if b.status(name, c.State) == protocol.StatusPaused {
+		return nil, sandboxBusy(name)
 	}
 	var addr netip.Addr
 	if c.NetworkSettings != nil {

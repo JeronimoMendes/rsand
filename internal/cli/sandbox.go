@@ -30,6 +30,13 @@ func createCmd(connect connectFunc) *cobra.Command {
 			if !detach {
 				return errors.New("attaching isn't supported yet: pass --detach")
 			}
+			if !cmd.Flags().Changed("template") && !cmd.Flags().Changed("image") {
+				cfg, err := loadConfig()
+				if err != nil {
+					return err
+				}
+				params.Template = cfg.Template
+			}
 			c, err := connect(cmd)
 			if err != nil {
 				return err
@@ -53,22 +60,35 @@ func createCmd(connect connectFunc) *cobra.Command {
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "create the Sandbox without attaching to it")
 	cmd.Flags().StringVar(&params.Name, "name", "", "name the Sandbox instead of letting the Server pick")
 	cmd.Flags().StringVar(&params.Image, "image", "", "start from this image instead of the Server's Base Image")
+	cmd.Flags().StringVar(&params.Template, "template", "", "start from this Template")
+	cmd.MarkFlagsMutuallyExclusive("template", "image")
 	cmd.Flags().IntVar(&params.CPU, "cpu", 0, "CPUs for the Sandbox (default: the Server's cap)")
 	cmd.Flags().StringVar(&params.Memory, "memory", "", "memory for the Sandbox, e.g. 4g (default: the Server's cap)")
 	return cmd
 }
 
 func killCmd(connect connectFunc) *cobra.Command {
-	return &cobra.Command{
+	var template string
+	cmd := &cobra.Command{
 		Use:   "kill [sandbox]",
-		Short: "Destroy a Sandbox",
+		Short: "Destroy a Sandbox or delete a Template",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("template") && len(args) != 0 {
+				return errors.New("name either a Sandbox or a Template, not both")
+			}
 			c, err := connect(cmd)
 			if err != nil {
 				return err
 			}
 			defer func() { _ = c.Close() }()
+			if cmd.Flags().Changed("template") {
+				if err := c.DeleteTemplate(cmd.Context(), template); err != nil {
+					return err
+				}
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Deleted Template %s.\n", template)
+				return nil
+			}
 			name, err := chooseSandbox(cmd, c, args)
 			if err != nil {
 				return err
@@ -80,6 +100,8 @@ func killCmd(connect connectFunc) *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().StringVar(&template, "template", "", "delete this Template instead of a Sandbox")
+	return cmd
 }
 
 // chooseSandbox returns the Sandbox named in args, else the User's only
