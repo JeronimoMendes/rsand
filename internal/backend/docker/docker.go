@@ -374,16 +374,24 @@ func (b *Backend) exec(ctx context.Context, id, user string, cmd ...string) (str
 }
 
 func (b *Backend) ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error) {
+	return b.list(ctx, labelOwner+"="+owner)
+}
+
+func (b *Backend) AllSandboxes(ctx context.Context) ([]protocol.Sandbox, error) {
+	return b.list(ctx, labelOwner)
+}
+
+func (b *Backend) list(ctx context.Context, label string) ([]protocol.Sandbox, error) {
 	list, err := b.docker.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
-		Filters: client.Filters{}.Add("label", labelOwner+"="+owner),
+		Filters: client.Filters{}.Add("label", label),
 	})
 	if err != nil {
 		return nil, err
 	}
 	var out []protocol.Sandbox
 	for _, c := range list.Items {
-		s, err := b.GetSandbox(ctx, owner, c.Labels[labelName])
+		s, err := b.GetSandbox(ctx, c.Labels[labelOwner], c.Labels[labelName])
 		if protocol.CodeOf(err) == protocol.ErrNotFound {
 			continue
 		}
@@ -408,6 +416,22 @@ func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {
 		return err
 	}
 	return b.destroy(ctx, name)
+}
+
+// ExtendSandbox writes the new Expiry to the Sandbox's data directory, where
+// it overrides the immutable label.
+func (b *Backend) ExtendSandbox(ctx context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error) {
+	if _, err := b.inspect(ctx, owner, name); err != nil {
+		return protocol.Sandbox{}, err
+	}
+	if err := os.WriteFile(b.expiresAtFile(name), []byte(expiresAt.UTC().Format(time.RFC3339)), 0o600); err != nil {
+		return protocol.Sandbox{}, err
+	}
+	return b.GetSandbox(ctx, owner, name)
+}
+
+func (b *Backend) expiresAtFile(name string) string {
+	return filepath.Join(b.sandboxDir(name), "expires_at")
 }
 
 func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error) {
@@ -532,7 +556,11 @@ func (b *Backend) sandbox(c container.InspectResponse) protocol.Sandbox {
 		Sessions: []protocol.Session{},
 	}
 	s.CreatedAt, _ = time.Parse(time.RFC3339Nano, c.Created)
-	s.ExpiresAt, _ = time.Parse(time.RFC3339, labels[labelExpiresAt])
+	expiresAt := labels[labelExpiresAt]
+	if extended, err := os.ReadFile(b.expiresAtFile(name)); err == nil {
+		expiresAt = string(extended)
+	}
+	s.ExpiresAt, _ = time.Parse(time.RFC3339, expiresAt)
 	if kind, ref, ok := strings.Cut(labels[labelSource], ":"); ok {
 		switch kind {
 		case "image":
