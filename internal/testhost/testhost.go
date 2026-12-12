@@ -11,12 +11,22 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/JeronimoMendes/rsand/internal/transport"
 )
 
 const defaultHost = "lima-rsand"
 
 // Outsider is an account on the Host outside the rsand group.
 const Outsider = "rsand-outsider"
+
+// Peer is a second account on the Host in the rsand group.
+const Peer = "rsand-peer"
+
+// As connects to the Server on the Host as user, through sudo.
+func As(user string) transport.Transport {
+	return transport.LocalExec("ssh", Host(), "sudo", "-u", user, "rsand-server", "--stdio")
+}
 
 // Main holds a machine-wide lock for the whole test binary, so parallel
 // worktrees sharing one Host take turns, and deploys this tree's Server to it.
