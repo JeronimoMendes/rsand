@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
@@ -34,8 +35,10 @@ type Backend interface {
 
 // SandboxSpec is everything the Server decided about a new Sandbox.
 type SandboxSpec struct {
-	Owner     string
-	Name      string
+	Owner string
+	Name  string
+	// Image is an outer image the Server allowed, or empty for the Base Image.
+	Image     string
 	ExpiresAt time.Time
 	Resources protocol.Resources
 }
@@ -47,13 +50,19 @@ type Config struct {
 	Group        string
 	Capabilities []protocol.Capability
 	Limits       protocol.Limits
-	Logger       *slog.Logger
+	// AllowedRegistries are the registries outer images may come from; nil
+	// allows any.
+	AllowedRegistries []string
+	Logger            *slog.Logger
 }
 
 type Daemon struct {
 	cfg     Config
 	backend Backend
 	log     *slog.Logger
+
+	mu       sync.Mutex
+	creating map[string]int // per owner, Sandboxes being created
 }
 
 func New(cfg Config, backend Backend) *Daemon {
@@ -64,7 +73,7 @@ func New(cfg Config, backend Backend) *Daemon {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Daemon{cfg: cfg, backend: backend, log: log}
+	return &Daemon{cfg: cfg, backend: backend, log: log, creating: map[string]int{}}
 }
 
 // Serve accepts connections on ln until it is closed.
@@ -108,12 +117,17 @@ func (d *Daemon) handler(user string, log *slog.Logger) jsonrpc.Handler {
 		log.Info("call", "method", method)
 		result, err := d.call(ctx, user, method, params)
 		if err != nil {
-			if _, ok := errors.AsType[*protocol.Error](err); !ok {
+			pe, ok := errors.AsType[*protocol.Error](err)
+			if !ok {
 				log.Error("call failed", "method", method, "err", err)
 				return nil, &protocol.Error{Code: protocol.CodeInternalError, Message: "internal Server error"}
 			}
+			if error(pe) != err {
+				log.Warn("call failed", "method", method, "err", err)
+			}
+			return nil, pe
 		}
-		return result, err
+		return result, nil
 	}
 }
 

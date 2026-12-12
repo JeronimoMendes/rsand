@@ -6,7 +6,10 @@ package docker
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,13 +19,16 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/distribution/reference"
 	"github.com/docker/go-units"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
+	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 
 	"github.com/JeronimoMendes/rsand/internal/daemon"
+	"github.com/JeronimoMendes/rsand/internal/serverconfig"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
@@ -45,6 +51,8 @@ type Config struct {
 	BaseImage string
 	// Runtime is the OCI runtime Sandboxes run under.
 	Runtime string
+	// RegistryCredentials authenticate pulls of private outer images.
+	RegistryCredentials map[string]serverconfig.Credentials
 }
 
 type Backend struct {
@@ -116,17 +124,24 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 		return err
 	}
 
+	image := cmp.Or(spec.Image, b.cfg.BaseImage)
+	if spec.Image != "" {
+		if err := b.ensureImage(ctx, image, progress); err != nil {
+			return err
+		}
+	}
+
 	pids := int64(4096)
 	res, err := b.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: containerName(spec.Name),
 		Config: &container.Config{
-			Image:    b.cfg.BaseImage,
+			Image:    image,
 			Hostname: spec.Name,
 			Labels: map[string]string{
 				labelOwner:     spec.Owner,
 				labelName:      spec.Name,
 				labelExpiresAt: spec.ExpiresAt.UTC().Format(time.RFC3339),
-				labelSource:    "image:" + b.cfg.BaseImage,
+				labelSource:    "image:" + image,
 			},
 		},
 		HostConfig: &container.HostConfig{
@@ -154,6 +169,43 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 	}
 	progress(protocol.StatusBooting, "starting Docker")
 	return b.startDocker(ctx, res.ID)
+}
+
+// ensureImage pulls image unless the Host already has it. Pull errors stay in
+// the Server's logs: they may name registry or Host detail.
+func (b *Backend) ensureImage(ctx context.Context, image string, progress daemon.Progress) error {
+	_, err := b.docker.ImageInspect(ctx, image)
+	if !cerrdefs.IsNotFound(err) {
+		return err
+	}
+	progress(protocol.StatusCreating, "pulling "+image)
+	pullFailed := protocol.NewError(protocol.ErrImagePullFailed, "could not pull image "+image)
+	auth, err := b.registryAuth(image)
+	if err != nil {
+		return errors.Join(pullFailed, err)
+	}
+	pull, err := b.docker.ImagePull(ctx, image, client.ImagePullOptions{RegistryAuth: auth})
+	if err == nil {
+		err = pull.Wait(ctx)
+	}
+	if err != nil {
+		return errors.Join(pullFailed, err)
+	}
+	return nil
+}
+
+func (b *Backend) registryAuth(image string) (string, error) {
+	ref, err := reference.ParseNormalizedNamed(image)
+	if err != nil {
+		return "", err
+	}
+	domain := reference.Domain(ref)
+	cred, ok := b.cfg.RegistryCredentials[domain]
+	if !ok {
+		return "", nil
+	}
+	buf, err := json.Marshal(registry.AuthConfig{Username: cred.Username, Password: cred.Password, ServerAddress: domain})
+	return base64.URLEncoding.EncodeToString(buf), err
 }
 
 // startDocker starts the Sandbox's inner dockerd and waits until the Sandbox

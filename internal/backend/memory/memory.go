@@ -34,6 +34,7 @@ func (b *Backend) CreateSandbox(_ context.Context, spec daemon.SandboxSpec, prog
 		Name:      spec.Name,
 		Owner:     spec.Owner,
 		Status:    protocol.StatusRunning,
+		Source:    protocol.Source{Image: spec.Image},
 		CreatedAt: time.Now().UTC(),
 		ExpiresAt: spec.ExpiresAt,
 		Resources: spec.Resources,
