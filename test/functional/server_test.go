@@ -19,6 +19,12 @@ import (
 // rsand-server bridge over the local-exec transport.
 func connect(t *testing.T) *client.Client {
 	t.Helper()
+	c, _ := connectTransport(t)
+	return c
+}
+
+func connectTransport(t *testing.T) (*client.Client, transport.Transport) {
+	t.Helper()
 	ctx := t.Context()
 	bin := filepath.Join(t.TempDir(), "rsand-server")
 	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/rsand-server").CombinedOutput(); err != nil {
@@ -53,10 +59,11 @@ func connect(t *testing.T) *client.Client {
 	go func() { _ = d.Serve(ctx, ln) }()
 	t.Setenv("RSAND_SOCKET", socket)
 
-	c, err := client.Connect(ctx, transport.LocalExec(bin, "--stdio"))
+	tr := transport.LocalExec(bin)
+	c, err := client.Connect(ctx, tr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = c.Close() })
-	return c
+	return c, tr
 }

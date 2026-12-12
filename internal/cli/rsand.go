@@ -17,7 +17,7 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 	var server string
 	root.PersistentFlags().StringVar(&server, "server", "", "the Server to use (an rsand.yaml or ~/.ssh/config alias)")
 
-	connect := func(cmd *cobra.Command) (*client.Client, error) {
+	serverTransport := func() (transport.Transport, error) {
 		cfg, err := loadConfig()
 		if err != nil {
 			return nil, err
@@ -26,7 +26,14 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return nil, err
 		}
-		return client.Connect(cmd.Context(), transport.SSH(srv.Host))
+		return transport.SSH(srv.Host), nil
+	}
+	connect := func(cmd *cobra.Command) (*client.Client, error) {
+		t, err := serverTransport()
+		if err != nil {
+			return nil, err
+		}
+		return client.Connect(cmd.Context(), t)
 	}
 
 	root.AddCommand(&cobra.Command{
@@ -55,6 +62,6 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 			return w.Flush()
 		},
 	})
-	root.AddCommand(createCmd(connect), killCmd(connect))
+	root.AddCommand(createCmd(connect), killCmd(connect), forwardCmd(serverTransport))
 	return execute(root, args, stdout, stderr)
 }
