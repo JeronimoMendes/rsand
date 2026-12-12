@@ -59,13 +59,15 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 		return out
 	}
 
-	a := startTerminal(t, customKey, bin, "create", "--", "bash")
+	a := startTerminal(t, customKey, bin, "create", "--", "bash", "-c", "echo ready-first; exec bash")
 	name := a.waitFor(`Created ([a-z]+-[a-z]+),`)[1]
 	t.Cleanup(func() { _, _ = run("kill", name) })
+	a.waitFor(`ready-first`)
 	a.send("marker=$((6*7)); echo marker-$marker\r")
 	a.waitFor(`marker-42`)
 
 	b := startTerminal(t, defaultKey, bin, "attach", name)
+	b.waitFor(`marker-42`)
 	b.send("echo second-$((2*3))\r")
 	b.waitFor(`second-6`)
 	a.waitFor(`second-6`)
@@ -87,7 +89,8 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 		t.Fatalf("--history is missing the Session's scrollback:\n%s", history)
 	}
 
-	c := startTerminal(t, defaultKey, bin, "attach", name, "--", "bash")
+	c := startTerminal(t, defaultKey, bin, "attach", name, "--", "bash", "-c", "echo ready-third; exec bash")
+	c.waitFor(`ready-third`)
 	c.send("echo third-$((3*3))\r")
 	c.waitFor(`third-9`)
 	c.send("\x1d")
