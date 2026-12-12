@@ -104,6 +104,12 @@ func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int)
 	return d.DialContext(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 }
 
+// ListServices reports no services: nothing runs inside these Sandboxes.
+func (b *Backend) ListServices(ctx context.Context, owner, name string) ([]protocol.Service, error) {
+	_, err := b.GetSandbox(ctx, owner, name)
+	return nil, err
+}
+
 func (b *Backend) find(name string) int {
 	return slices.IndexFunc(b.sandboxes, func(s protocol.Sandbox) bool { return s.Name == name })
 }
