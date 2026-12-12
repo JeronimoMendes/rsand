@@ -28,18 +28,32 @@ func RsandServer(args []string, stdout, stderr io.Writer) int {
 		}
 		return splice.Splice(stdioStream{os.Stdin, stdout}, conn)
 	}
-	root.AddCommand(&cobra.Command{
-		Use:   "dial <sandbox> <port>",
+	var service string
+	dialCmd := &cobra.Command{
+		Use:   "dial <sandbox> <port | --service name>",
 		Short: "Carry raw bytes between stdin/stdout and a port in a Sandbox",
-		Args:  cobra.ExactArgs(2),
-		RunE: func(_ *cobra.Command, args []string) error {
-			port, err := strconv.Atoi(args[1])
-			if err != nil {
-				return errors.New("the port must be a number")
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			p := protocol.DialParams{Sandbox: args[0], Service: service}
+			if cmd.Flags().Changed("service") {
+				if len(args) != 1 || service == "" {
+					return errors.New("specify either a port or a service name")
+				}
+			} else {
+				if len(args) != 2 {
+					return errors.New("specify either a port or a service name")
+				}
+				port, err := strconv.Atoi(args[1])
+				if err != nil {
+					return errors.New("the port must be a number")
+				}
+				p.Port = port
 			}
-			return dial(stdioStream{os.Stdin, stdout}, protocol.DialParams{Sandbox: args[0], Port: port})
+			return dial(stdioStream{os.Stdin, stdout}, p)
 		},
-	})
+	}
+	dialCmd.Flags().StringVar(&service, "service", "", "dial a published service")
+	root.AddCommand(dialCmd)
 	return execute(root, args, stdout, stderr)
 }
 

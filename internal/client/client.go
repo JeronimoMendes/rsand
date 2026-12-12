@@ -92,3 +92,14 @@ func (c *Client) GetSandbox(ctx context.Context, name string) (protocol.Sandbox,
 func (c *Client) KillSandbox(ctx context.Context, name string) error {
 	return c.rpc.Call(ctx, protocol.MethodSandboxKill, protocol.SandboxRef{Name: name}, nil)
 }
+
+func (c *Client) ListServices(ctx context.Context, sandbox string) ([]protocol.Service, error) {
+	if err := c.Require(protocol.CapServices); err != nil {
+		return nil, err
+	}
+	var res protocol.ServiceListResult
+	if err := c.rpc.Call(ctx, protocol.MethodServiceList, protocol.SandboxRef{Name: sandbox}, &res); err != nil {
+		return nil, err
+	}
+	return res.Services, nil
+}
