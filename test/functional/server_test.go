@@ -15,9 +15,14 @@ import (
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
-// connect runs a daemon with the in-memory Backend and reaches it through the
-// rsand-server bridge over the local-exec transport.
 func connect(t *testing.T) *client.Client {
+	t.Helper()
+	return connectWith(t, protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"}, nil)
+}
+
+// connectWith runs a daemon with the in-memory Backend and reaches it through
+// the rsand-server bridge over the local-exec transport.
+func connectWith(t *testing.T, limits protocol.Limits, allowedRegistries []string) *client.Client {
 	t.Helper()
 	ctx := t.Context()
 	bin := filepath.Join(t.TempDir(), "rsand-server")
@@ -46,9 +51,10 @@ func connect(t *testing.T) *client.Client {
 		t.Fatal(err)
 	}
 	d := daemon.New(daemon.Config{
-		Name:   "testsrv",
-		Group:  group.Name,
-		Limits: protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"},
+		Name:              "testsrv",
+		Group:             group.Name,
+		Limits:            limits,
+		AllowedRegistries: allowedRegistries,
 	}, memory.New())
 	go func() { _ = d.Serve(ctx, ln) }()
 	t.Setenv("RSAND_SOCKET", socket)

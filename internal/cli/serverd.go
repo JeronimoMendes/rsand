@@ -13,7 +13,7 @@ import (
 
 	"github.com/JeronimoMendes/rsand/internal/backend/docker"
 	"github.com/JeronimoMendes/rsand/internal/daemon"
-	"github.com/JeronimoMendes/rsand/protocol"
+	"github.com/JeronimoMendes/rsand/internal/serverconfig"
 )
 
 func RsandServerd(args []string, stdout, stderr io.Writer) int {
@@ -25,8 +25,13 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 	dataDir := root.Flags().String("data-dir", "/var/lib/rsand", "where Sandboxes keep their workspace and inner Docker data")
 	baseImage := root.Flags().String("base-image", "rsand/base:latest", "the image Sandboxes are created from")
 	tmux := root.Flags().String("tmux", "/usr/lib/rsand/tmux", "a static tmux binary, mounted into Sandboxes to run Sessions")
+	configPath := root.Flags().String("config", serverconfig.DefaultPath, "the Server config file")
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
-		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage, TmuxBinary: *tmux})
+		cfg, err := serverconfig.Load(*configPath)
+		if err != nil {
+			return err
+		}
+		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage, RegistryCredentials: cfg.RegistryCredentials, TmuxBinary: *tmux})
 		if err != nil {
 			return err
 		}
@@ -45,11 +50,15 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 		context.AfterFunc(ctx, func() { _ = ln.Close() })
 
 		log := slog.New(slog.NewTextHandler(stderr, nil))
+		if err := backend.Restart(ctx, log); err != nil {
+			return err
+		}
 		d := daemon.New(daemon.Config{
-			Name:   *name,
-			Group:  *group,
-			Limits: protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"},
-			Logger: log,
+			Name:              *name,
+			Group:             *group,
+			Limits:            cfg.Limits,
+			AllowedRegistries: cfg.AllowedRegistries,
+			Logger:            log,
 		}, backend)
 		log.Info("listening", "socket", *socket, "server", *name)
 		err = d.Serve(ctx, ln)

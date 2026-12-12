@@ -1,14 +1,12 @@
 package cli
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -54,21 +52,9 @@ func attachCmd(connect connectFunc, attach attachFunc) *cobra.Command {
 			defer func() { _ = c.Close() }()
 			ctx := cmd.Context()
 
-			var sandbox string
-			if len(named) == 1 {
-				sandbox = named[0]
-			} else {
-				sandboxes, err := c.ListSandboxes(ctx)
-				if err != nil {
-					return err
-				}
-				names := make([]string, len(sandboxes))
-				for i, s := range sandboxes {
-					names[i] = s.Name
-				}
-				if sandbox, err = pick(cmd, "Sandbox", names); err != nil {
-					return err
-				}
+			sandbox, err := chooseSandbox(cmd, c, named)
+			if err != nil {
+				return err
 			}
 			if newSession {
 				_ = c.Close()
@@ -86,11 +72,10 @@ func attachCmd(connect connectFunc, attach attachFunc) *cobra.Command {
 				}
 				return attach(cmd, true, newSessionArgs(sandbox, nil)...)
 			}
-			session, err := pick(cmd, "Session", sessionLabels(sessions))
+			session, err := chooseSession(cmd, sessions)
 			if err != nil {
 				return err
 			}
-			session, _, _ = strings.Cut(session, " ")
 			if history {
 				return attach(cmd, false, "--history", sandbox, session)
 			}
@@ -101,39 +86,19 @@ func attachCmd(connect connectFunc, attach attachFunc) *cobra.Command {
 	return cmd
 }
 
-func sessionLabels(sessions []protocol.Session) []string {
-	labels := make([]string, len(sessions))
+// chooseSession returns the only Session, else one picked on a TTY.
+func chooseSession(cmd *cobra.Command, sessions []protocol.Session) (string, error) {
+	names := make([]string, len(sessions))
 	for i, s := range sessions {
-		labels[i] = fmt.Sprintf("%s (%s, %d attached)", s.Name, s.Command, s.Attached)
-		if s.Command == "" {
-			labels[i] = fmt.Sprintf("%s (%d attached)", s.Name, s.Attached)
-		}
+		names[i] = s.Name
 	}
-	return labels
-}
-
-// pick returns the only choice, or asks for one on the terminal.
-func pick(cmd *cobra.Command, what string, choices []string) (string, error) {
-	switch len(choices) {
-	case 0:
-		return "", fmt.Errorf("no %ss", what)
-	case 1:
-		return choices[0], nil
+	if len(names) == 1 {
+		return names[0], nil
 	}
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return "", fmt.Errorf("several %ss: name one", what)
+	if !isTerminal(cmd.InOrStdin()) || !isTerminal(cmd.ErrOrStderr()) {
+		return "", fmt.Errorf("%d Sessions are running, start a new one or pick one on a terminal: %s", len(names), strings.Join(names, ", "))
 	}
-	out := cmd.ErrOrStderr()
-	for i, c := range choices {
-		_, _ = fmt.Fprintf(out, "%d) %s\n", i+1, c)
-	}
-	_, _ = fmt.Fprintf(out, "%s: ", what)
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	n, err := strconv.Atoi(strings.TrimSpace(line))
-	if err != nil || n < 1 || n > len(choices) {
-		return "", fmt.Errorf("no %s picked", what)
-	}
-	return choices[n-1], nil
+	return pick(cmd.InOrStdin(), cmd.ErrOrStderr(), "Session", names)
 }
 
 // runAttached runs c on a local terminal, so ssh learns the window size and

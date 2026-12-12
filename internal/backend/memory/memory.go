@@ -35,6 +35,7 @@ func (b *Backend) CreateSandbox(_ context.Context, spec daemon.SandboxSpec, prog
 		Name:      spec.Name,
 		Owner:     spec.Owner,
 		Status:    protocol.StatusRunning,
+		Source:    protocol.Source{Image: spec.Image},
 		CreatedAt: time.Now().UTC(),
 		ExpiresAt: spec.ExpiresAt,
 		Resources: spec.Resources,
@@ -59,9 +60,9 @@ func (b *Backend) ListSandboxes(_ context.Context, owner string) ([]protocol.San
 func (b *Backend) GetSandbox(_ context.Context, owner, name string) (protocol.Sandbox, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	i := b.find(name)
-	if i < 0 || b.sandboxes[i].Owner != owner {
-		return protocol.Sandbox{}, notFound(name)
+	i, err := b.owned(owner, name)
+	if err != nil {
+		return protocol.Sandbox{}, err
 	}
 	return b.sandboxes[i], nil
 }
@@ -69,9 +70,9 @@ func (b *Backend) GetSandbox(_ context.Context, owner, name string) (protocol.Sa
 func (b *Backend) KillSandbox(_ context.Context, owner, name string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	i := b.find(name)
-	if i < 0 || b.sandboxes[i].Owner != owner {
-		return notFound(name)
+	i, err := b.owned(owner, name)
+	if err != nil {
+		return err
 	}
 	b.sandboxes = slices.Delete(b.sandboxes, i, i+1)
 	return nil
@@ -81,8 +82,15 @@ func (b *Backend) find(name string) int {
 	return slices.IndexFunc(b.sandboxes, func(s protocol.Sandbox) bool { return s.Name == name })
 }
 
-func notFound(name string) error {
-	return protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+name)
+func (b *Backend) owned(owner, name string) (int, error) {
+	i := b.find(name)
+	switch {
+	case i < 0:
+		return -1, protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+name)
+	case b.sandboxes[i].Owner != owner:
+		return -1, protocol.NewError(protocol.ErrForbidden, "Sandbox "+name+" belongs to another User")
+	}
+	return i, nil
 }
 
 func (b *Backend) ListSessions(ctx context.Context, owner, sandbox string) ([]protocol.Session, error) {
