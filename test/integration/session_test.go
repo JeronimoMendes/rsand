@@ -31,10 +31,10 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 		}
 		return dir
 	}
-	customKey, defaultKey := project("detach_key: ctrl-g\n"), project("")
+	customKey, defaultKey := project("detach_key: ctrl-g\n"), project("detach_key: ctrl-]\n")
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(bin, args...)
-		cmd.Dir, cmd.Env = defaultKey, append(os.Environ(), "HOME="+defaultKey, "RSAND_SERVER=")
+		cmd.Dir, cmd.Env = defaultKey, append(os.Environ(), "RSAND_SERVER=")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -117,14 +117,15 @@ type terminal struct {
 	ptmx *os.File
 	done chan error
 
-	mu  sync.Mutex
-	out bytes.Buffer
+	mu    sync.Mutex
+	out   bytes.Buffer
+	ended bool
 }
 
 func startTerminal(t *testing.T, dir, bin string, args ...string) *terminal {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
-	cmd.Dir, cmd.Env = dir, append(os.Environ(), "HOME="+dir, "RSAND_SERVER=", "TERM=xterm-256color")
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "RSAND_SERVER=", "TERM=xterm-256color")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +137,7 @@ func startTerminal(t *testing.T, dir, bin string, args ...string) *terminal {
 			n, err := ptmx.Read(buf)
 			term.mu.Lock()
 			term.out.Write(buf[:n])
+			term.ended = err != nil
 			term.mu.Unlock()
 			if err != nil {
 				return
@@ -163,12 +165,12 @@ func (term *terminal) waitFor(pattern string) []string {
 	deadline := time.Now().Add(3 * time.Minute)
 	for {
 		term.mu.Lock()
-		out := term.out.String()
+		out, ended := term.out.String(), term.ended
 		term.mu.Unlock()
 		if m := re.FindStringSubmatch(out); m != nil {
 			return m
 		}
-		if time.Now().After(deadline) {
+		if ended || time.Now().After(deadline) {
 			term.t.Fatalf("no %q in the terminal:\n%s", pattern, out)
 		}
 		time.Sleep(100 * time.Millisecond)
