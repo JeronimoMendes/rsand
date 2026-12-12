@@ -34,7 +34,7 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 	customKey, defaultKey := project("detach_key: ctrl-g\n"), project("")
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(bin, args...)
-		cmd.Dir, cmd.Env = defaultKey, append(os.Environ(), "RSAND_SERVER=")
+		cmd.Dir, cmd.Env = defaultKey, append(os.Environ(), "HOME="+defaultKey, "RSAND_SERVER=")
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -61,7 +61,7 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 
 	a := startTerminal(t, customKey, bin, "create", "--", "bash")
 	name := a.waitFor(`Created ([a-z]+-[a-z]+),`)[1]
-	t.Cleanup(func() { _ = exec.Command(bin, "kill", name, "--server", testhost.Host()).Run() })
+	t.Cleanup(func() { _, _ = run("kill", name) })
 	a.send("marker=$((6*7)); echo marker-$marker\r")
 	a.waitFor(`marker-42`)
 
@@ -100,7 +100,7 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 	listShows("bash (0 attached)")
 
 	d := startTerminal(t, defaultKey, bin, "attach", name)
-	d.waitFor(`Session`)
+	d.waitFor(`Session \[1-2\]:`)
 	d.send("1\r")
 	d.waitFor(`after-25`)
 	d.send("echo rejoined-$marker\r")
@@ -121,7 +121,7 @@ type terminal struct {
 func startTerminal(t *testing.T, dir, bin string, args ...string) *terminal {
 	t.Helper()
 	cmd := exec.Command(bin, args...)
-	cmd.Dir, cmd.Env = dir, append(os.Environ(), "RSAND_SERVER=", "TERM=xterm-256color")
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "HOME="+dir, "RSAND_SERVER=", "TERM=xterm-256color")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
 	if err != nil {
 		t.Fatal(err)

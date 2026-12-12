@@ -113,27 +113,31 @@ func (in *Input) frame(kind byte, p []byte) error {
 // ReadInput reads frames written by Input, copying terminal input to data and
 // passing resizes to resize, until r ends.
 func ReadInput(r io.Reader, data io.Writer, resize func(Size)) error {
-	hdr := make([]byte, 5)
+	var hdr [5]byte
+	var size [4]byte
 	for {
-		if _, err := io.ReadFull(r, hdr); err != nil {
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
 			if err == io.EOF {
 				return nil
 			}
 			return err
 		}
-		p := make([]byte, binary.BigEndian.Uint32(hdr[1:]))
-		if _, err := io.ReadFull(r, p); err != nil {
-			return err
-		}
+		n := binary.BigEndian.Uint32(hdr[1:])
 		switch hdr[0] {
 		case frameData:
-			if _, err := data.Write(p); err != nil {
+			if _, err := io.CopyN(data, r, int64(n)); err != nil {
 				return err
 			}
 		case frameResize:
-			if len(p) == 4 {
-				resize(Size{Rows: binary.BigEndian.Uint16(p), Cols: binary.BigEndian.Uint16(p[2:])})
+			if n != uint32(len(size)) {
+				return errors.New("invalid attach resize frame")
 			}
+			if _, err := io.ReadFull(r, size[:]); err != nil {
+				return err
+			}
+			resize(Size{Rows: binary.BigEndian.Uint16(size[:]), Cols: binary.BigEndian.Uint16(size[2:])})
+		default:
+			return errors.New("invalid attach frame type")
 		}
 	}
 }

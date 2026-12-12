@@ -112,20 +112,23 @@ func runAttached(c *exec.Cmd, key config.DetachKey, stdout, stderr io.Writer) er
 	if err != nil {
 		return err
 	}
-	ptmx, err := pty.StartWithSize(c, size)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = ptmx.Close() }()
 	old, err := term.MakeRaw(fd)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = term.Restore(fd, old) }()
+	ptmx, err := pty.StartWithSize(c, size)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = ptmx.Close() }()
 
 	winch := make(chan os.Signal, 1)
 	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
+	defer func() {
+		signal.Stop(winch)
+		close(winch)
+	}()
 	go func() {
 		for range winch {
 			_ = pty.InheritSize(os.Stdin, ptmx)
@@ -161,8 +164,7 @@ func runAttached(c *exec.Cmd, key config.DetachKey, stdout, stderr io.Writer) er
 	}
 	select {
 	case <-detached:
-		_ = term.Restore(fd, old)
-		_, _ = fmt.Fprintln(stderr, "\r\nDetached.")
+		_, _ = fmt.Fprint(stderr, "\r\nDetached.\r\n")
 		return nil
 	default:
 	}
