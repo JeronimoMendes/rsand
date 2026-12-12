@@ -15,6 +15,7 @@ const (
 	MethodSandboxGet    = "sandbox.get"
 	MethodSandboxKill   = "sandbox.kill"
 	MethodSandboxExtend = "sandbox.extend"
+	MethodServiceList   = "service.list"
 
 	// StreamDial opens a dial stream: once the Server answers it, the
 	// connection carries raw bytes to a port on the Sandbox's interface.
@@ -129,9 +130,22 @@ type SandboxExtendParams struct {
 	TTL  string `json:"ttl,omitempty"`
 }
 
+// DialParams names a port, or a service to resolve to its lowest published
+// TCP port.
 type DialParams struct {
 	Sandbox string `json:"sandbox"`
-	Port    int    `json:"port"`
+	Port    int    `json:"port,omitempty"`
+	Service string `json:"service,omitempty"`
+}
+
+// Service names a service and its published TCP ports in ascending order.
+type Service struct {
+	Name  string `json:"name"`
+	Ports []int  `json:"ports"`
+}
+
+type ServiceListResult struct {
+	Services []Service `json:"services"`
 }
 
 // SandboxRef names one of the caller's Sandboxes.
