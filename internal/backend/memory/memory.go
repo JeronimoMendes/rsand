@@ -18,9 +18,10 @@ type Backend struct {
 	mu        sync.Mutex
 	nextID    int
 	sandboxes []protocol.Sandbox
+	notices   map[string][]string
 }
 
-func New() *Backend { return &Backend{} }
+func New() *Backend { return &Backend{notices: map[string][]string{}} }
 
 func (b *Backend) CreateSandbox(_ context.Context, spec daemon.SandboxSpec, progress daemon.Progress) (protocol.Sandbox, error) {
 	b.mu.Lock()
@@ -141,6 +142,26 @@ func (b *Backend) AttachSession(context.Context, string, string, string, daemon.
 
 func (b *Backend) SessionHistory(context.Context, string, string, string, io.Writer) error {
 	return errNoSessions
+}
+
+func (b *Backend) NotifySessions(ctx context.Context, expected protocol.Sandbox, message string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	i, err := b.owned(expected.Owner, expected.Name)
+	if err != nil {
+		return err
+	}
+	s := b.sandboxes[i]
+	if ctx.Err() == nil && s.ID == expected.ID && s.ExpiresAt.Equal(expected.ExpiresAt) {
+		b.notices[s.Name] = append(b.notices[s.Name], message)
+	}
+	return nil
+}
+
+func (b *Backend) Notices(sandbox string) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.notices[sandbox])
 }
 
 var errNoSessions = protocol.NewError(protocol.ErrUnsupported, "the in-memory Backend runs no Sessions")
