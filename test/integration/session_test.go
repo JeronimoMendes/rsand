@@ -59,7 +59,7 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 		return out
 	}
 
-	a := startTerminal(t, customKey, bin, "create", "--", "bash", "-c", "echo ready-first; exec bash")
+	a := startTerminalWithTerm(t, customKey, bin, "made-up-term", "create", "--", "bash", "-c", "echo ready-first; exec bash")
 	name := a.waitFor(`Created ([a-z]+-[a-z]+),`)[1]
 	t.Cleanup(func() { _, _ = run("kill", name) })
 	a.waitFor(`ready-first`)
@@ -104,12 +104,16 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 	a.waitFor(`Detached\.`)
 	listShows("bash (0 attached)")
 
-	d := startTerminal(t, defaultKey, bin, "attach", name)
+	d := startTerminalWithTerm(t, defaultKey, bin, "xterm-ghostty", "attach", name)
 	d.waitFor(`Session \[1-2\]:`)
 	d.send("1\r")
 	d.waitFor(`after-25`)
 	d.send("echo rejoined-$marker\r")
 	d.waitFor(`rejoined-42`)
+	d.send(`/opt/rsand/bin/tmux display-message -p 'client-term:#{client_termname}'` + "\r")
+	if got := d.waitFor(`client-term:([a-z0-9-]+)`)[1]; got != "xterm-ghostty" {
+		t.Fatalf("Ghostty client TERM = %q, want xterm-ghostty", got)
+	}
 	d.send("exit\r")
 	d.waitExit()
 }
@@ -126,8 +130,13 @@ type terminal struct {
 
 func startTerminal(t *testing.T, dir, bin string, args ...string) *terminal {
 	t.Helper()
+	return startTerminalWithTerm(t, dir, bin, "xterm-256color", args...)
+}
+
+func startTerminalWithTerm(t *testing.T, dir, bin, termName string, args ...string) *terminal {
+	t.Helper()
 	cmd := exec.Command(bin, args...)
-	cmd.Dir, cmd.Env = dir, append(os.Environ(), "RSAND_SERVER=", "TERM=xterm-256color")
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "RSAND_SERVER=", "TERM="+termName)
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
 	if err != nil {
 		t.Fatal(err)
