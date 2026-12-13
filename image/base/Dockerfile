@@ -13,7 +13,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY ghostty.terminfo /usr/share/doc/rsand/ghostty.terminfo
 RUN tic -x -o /usr/share/terminfo /usr/share/doc/rsand/ghostty.terminfo \
  && userdel -r ubuntu \
- && useradd -m -u 1000 -s /bin/bash -G docker rsand
+ && useradd -m -u 1000 -s /bin/bash -G docker rsand \
+ && echo 'rsand ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/rsand \
+ && chmod 0440 /etc/sudoers.d/rsand
 COPY daemon.json /etc/docker/daemon.json
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["sleep", "infinity"]
