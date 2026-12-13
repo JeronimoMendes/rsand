@@ -44,6 +44,20 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
 - `mise run test:distribution` builds local goreleaser snapshot artifacts, then
   tests the client installer against them over local HTTP. It does not publish.
 
+## Ubuntu 26.04 installer check
+
+Use a disposable Lima VM with `test/vm/rsand.yaml`'s settings but base
+`template:ubuntu-26.04`. Install Docker (e.g. with `https://get.docker.com`),
+leaving no containers, Sysbox, or `/etc/docker/daemon.json`. With its SSH alias
+configured, run:
+
+```sh
+RSAND_TEST_INSTALL_2604_HOST=lima-rsand-2604 mise exec -- go test -tags integration -count=1 -v -timeout 15m ./test/install
+```
+
+The test configures Docker, installs rsand, and leaves them installed. Delete
+that VM after the run. The shared `lima-rsand` VM stays on 24.04.
+
 ## CI
 
 The `integration` job sets up SSH on an `ubuntu-24.04` runner and runs the

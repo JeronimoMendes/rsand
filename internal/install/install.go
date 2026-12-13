@@ -140,10 +140,7 @@ func installDocker(ctx context.Context, o Options) error {
 }
 
 func installSysbox(ctx context.Context, o Options) error {
-	if v, _ := output(ctx, "dpkg-query", "-W", "-f=${Version}", "sysbox-ce"); v != sysboxVersion+".linux" {
-		if running, err := output(ctx, "docker", "ps", "-q"); err != nil || running != "" {
-			return errors.Join(errors.New("installing Sysbox restarts Docker: stop the running containers first"), err)
-		}
+	if v, _ := output(ctx, "dpkg-query", "-W", "-f=${db:Status-Status} ${Version}", "sysbox-ce"); v != "installed "+sysboxVersion+".linux" {
 		arch, err := output(ctx, "dpkg", "--print-architecture")
 		if err != nil {
 			return err
@@ -157,14 +154,25 @@ func installSysbox(ctx context.Context, o Options) error {
 			return err
 		}
 		defer func() { _ = os.RemoveAll(dir) }()
-		path := filepath.Join(dir, "sysbox.deb")
+		path, err := filepath.Abs(filepath.Join(dir, "sysbox.deb"))
+		if err != nil {
+			return err
+		}
 		if err := os.WriteFile(path, deb, 0o644); err != nil {
 			return err
 		}
 		if err := command(ctx, o, "apt-get", "update").Run(); err != nil {
 			return err
 		}
-		if err := command(ctx, o, "apt-get", "install", "-y", "jq", path).Run(); err != nil {
+		deps := command(ctx, o, "apt-get", "satisfy", "-y", "--no-remove", "jq, debconf, fuse, lsb-release, rsync, iptables")
+		deps.Env = append(deps.Env, "NEEDRESTART_MODE=l")
+		if err := deps.Run(); err != nil {
+			return err
+		}
+		if err := pinRunningDockerNetwork(ctx); err != nil {
+			return err
+		}
+		if err := command(ctx, o, "dpkg", "-i", path).Run(); err != nil {
 			return err
 		}
 	}
@@ -172,7 +180,7 @@ func installSysbox(ctx context.Context, o Options) error {
 	if err != nil || !strings.Contains(runtimes, "sysbox-runc") {
 		return errors.Join(errors.New("docker doesn't list the sysbox-runc runtime"), err)
 	}
-	return nil
+	return configureSysboxAppArmor(ctx, o)
 }
 
 func createGroup(ctx context.Context, o Options) error {
