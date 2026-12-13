@@ -112,9 +112,10 @@ func refuseCredentialPath(name string) error {
 	prev := ""
 	for part := range parts {
 		switch {
-		case part == ".ssh", part == ".aws", part == ".gnupg", part == ".netrc", part == ".env",
-			strings.HasPrefix(part, ".env."), strings.Contains(part, "credentials"), strings.Contains(part, "token"), strings.HasSuffix(part, ".pem"),
-			part == "config.json" && prev == ".docker", part == "hosts.yml" && prev == "gh":
+		case part == ".ssh", part == ".aws", part == ".gnupg", part == ".netrc", part == ".env", part == ".npmrc", part == ".pypirc",
+			strings.HasPrefix(part, ".env."), strings.Contains(part, "credentials"), strings.Contains(part, "token"),
+			strings.HasPrefix(part, "id_"), strings.HasSuffix(part, ".pem"), strings.HasSuffix(part, ".key"),
+			part == "config.json" && prev == ".docker", part == "hosts.yml" && prev == "gh", part == "auth.json" && prev == ".codex":
 			return fmt.Errorf("refusing to push %q: it looks like credentials; sign in inside a Sandbox instead", name)
 		}
 		prev = part

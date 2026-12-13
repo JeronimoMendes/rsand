@@ -101,6 +101,8 @@ func TestProfilePushRefusesCredentialsBeforeConnecting(t *testing.T) {
 		{".config/gh/hosts.yml", ".config/gh/hosts.yml"},
 		{"cloud-credentials.json", "cloud-credentials.json"},
 		{"cert.PEM", "cert.PEM"},
+		{".codex/auth.json", ".codex/auth.json"},
+		{"local.key", "local.key"},
 		{".env", ".env"},
 		{"skills", "skills/api-token.txt"},
 	} {
