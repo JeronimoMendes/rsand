@@ -21,8 +21,9 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
 - `RSAND_TEST_HOST` points the tests at another SSH alias (default `lima-rsand`).
 - `vm:up` and integration tests deploy this tree's Server (`test/host/deploy.sh`,
   also `mise run host:deploy`) via `rsand-server install`. It installs Docker
-  and Sysbox as needed, builds the Base Image locally for now, and enables
-  `rsand-serverd`. A non-interactive install uses full copies if the data
+  and Sysbox as needed, builds the Base Image locally for development builds,
+  and enables `rsand-serverd`. Release binaries pull the version-matching Base
+  Image from GHCR instead. A non-interactive install uses full copies if the data
   filesystem lacks reflinks; use `--xfs-size` on a fresh Host to select XFS.
   Install leaves `/etc/rsand/server.yaml` unset (all defaults); if you create
   it, make it root-owned with mode `0600`.
@@ -34,6 +35,8 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
 - Functional tests (`test/functional`) run the daemon in-process with the
   in-memory Backend and reach it over the local-exec transport, with no SSH or
   Docker.
+- `mise run test:distribution` builds local goreleaser snapshot artifacts, then
+  tests the client installer against them over local HTTP. It does not publish.
 
 ## CI
 

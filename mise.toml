@@ -2,6 +2,7 @@
 go = "1.27.5"
 golangci-lint = "2.16.0"
 lima = "2.3.1"
+goreleaser = "2.20.6"
 
 [tasks.fmt]
 run = "golangci-lint fmt"
@@ -15,6 +16,13 @@ run = "go test ./..."
 [tasks."test:integration"]
 description = "Run integration tests against the test Host (RSAND_TEST_HOST, default lima-rsand)"
 run = "go test -tags integration -count=1 -timeout 15m ./test/..."
+
+[tasks."test:distribution"]
+description = "Build snapshot release artifacts and test the client installer over local HTTP"
+run = """
+goreleaser release --snapshot --clean
+go test -tags distribution -count=1 ./test/distribution
+"""
 
 [tasks.build]
 run = "go build -o bin/ ./cmd/..."

@@ -1,0 +1,67 @@
+version: 2
+project_name: rsand
+
+builds:
+  - id: rsand
+    main: ./cmd/rsand
+    binary: rsand
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    ldflags: &ldflags
+      - -s -w -X github.com/JeronimoMendes/rsand/internal/version.Version={{.Version}}
+  - id: rsand-server
+    main: ./cmd/rsand-server
+    binary: rsand-server
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    ldflags: *ldflags
+  - id: rsand-serverd
+    main: ./cmd/rsand-serverd
+    binary: rsand-serverd
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    ldflags: *ldflags
+
+archives:
+  - id: rsand
+    ids: [rsand]
+    name_template: rsand_{{ .Os }}_{{ .Arch }}
+    formats: [tar.gz]
+  - id: rsand-server
+    ids: [rsand-server, rsand-serverd]
+    name_template: rsand-server_{{ .Os }}_{{ .Arch }}
+    formats: [tar.gz]
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  disable: "{{ .IsSnapshot }}"
+  github:
+    owner: JeronimoMendes
+    name: rsand
+
+homebrew_casks:
+  - name: rsand
+    ids: [rsand]
+    binaries: [rsand]
+    homepage: https://github.com/JeronimoMendes/rsand
+    description: Remote Sandboxes for coding Agents
+    repository:
+      owner: JeronimoMendes
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    url:
+      template: https://github.com/JeronimoMendes/rsand/releases/download/{{ .Tag }}/{{ .ArtifactName }}
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/rsand"]
+          end
+
+changelog:
+  disable: true

@@ -21,17 +21,27 @@ import (
 
 	"github.com/JeronimoMendes/rsand/image/base"
 	"github.com/JeronimoMendes/rsand/internal/serverconfig"
+	"github.com/JeronimoMendes/rsand/internal/version"
 )
 
 const (
-	Group         = "rsand"
-	BaseImage     = "rsand/base:latest"
-	DataDir       = "/var/lib/rsand"
-	Socket        = "/run/rsand/rsand.sock"
-	sysboxVersion = "0.7.2"
-	binDir        = "/usr/local/bin"
-	unitPath      = "/etc/systemd/system/rsand-serverd.service"
+	Group          = "rsand"
+	localBaseImage = "rsand/base:latest"
+	DataDir        = "/var/lib/rsand"
+	Socket         = "/run/rsand/rsand.sock"
+	sysboxVersion  = "0.7.2"
+	binDir         = "/usr/local/bin"
+	unitPath       = "/etc/systemd/system/rsand-serverd.service"
 )
+
+var BaseImage = baseImage(version.Version)
+
+func baseImage(v string) string {
+	if v == "dev" {
+		return localBaseImage
+	}
+	return "ghcr.io/jeronimomendes/rsand-base:" + v
+}
 
 type Options struct {
 	// XFSSize sizes the loop-backed XFS file that backs DataDir when its
@@ -291,9 +301,11 @@ func mountXFS(ctx context.Context, o Options, size string) error {
 	return errors.Join(err, fstab.Close())
 }
 
-// installBaseImage builds the Base Image from the embedded context. Once the
-// Base Image is published to GHCR, this becomes a pull.
+// Development builds use the local Base Image; releases pull the matching GHCR tag.
 func installBaseImage(ctx context.Context, o Options) error {
+	if version.Version != "dev" {
+		return command(ctx, o, "docker", "pull", BaseImage).Run()
+	}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	if err := tw.AddFS(base.Context); err != nil {
@@ -302,7 +314,7 @@ func installBaseImage(ctx context.Context, o Options) error {
 	if err := tw.Close(); err != nil {
 		return err
 	}
-	cmd := command(ctx, o, "docker", "build", "-q", "-t", BaseImage, "-")
+	cmd := command(ctx, o, "docker", "build", "-q", "-t", localBaseImage, "-")
 	cmd.Stdin = &buf
 	cmd.Stdout = io.Discard
 	return cmd.Run()
