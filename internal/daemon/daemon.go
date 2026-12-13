@@ -83,7 +83,9 @@ type SandboxSpec struct {
 	Owner string
 	Name  string
 	// Image is an outer image the Server allowed, or empty for the Base Image.
-	Image     string
+	Image string
+	// Template is a named Template, exclusive with Image.
+	Template  string
 	ExpiresAt time.Time
 	Resources protocol.Resources
 }
@@ -116,6 +118,9 @@ type Daemon struct {
 func New(cfg Config, backend Backend) *Daemon {
 	if cfg.Capabilities == nil {
 		cfg.Capabilities = []protocol.Capability{}
+	}
+	if _, ok := backend.(TemplateBackend); ok && !slices.Contains(cfg.Capabilities, protocol.CapTemplates) {
+		cfg.Capabilities = append(slices.Clone(cfg.Capabilities), protocol.CapTemplates)
 	}
 	log := cfg.Logger
 	if log == nil {
@@ -247,6 +252,8 @@ func (d *Daemon) call(ctx context.Context, user, method string, params json.RawM
 			return nil, err
 		}
 		return d.extend(ctx, user, p)
+	case protocol.MethodSandboxSave, protocol.MethodTemplateList, protocol.MethodTemplateDelete:
+		return d.templateCall(ctx, user, method, params)
 	case protocol.MethodSessionList:
 		var p protocol.SandboxRef
 		if err := decode(params, &p); err != nil {

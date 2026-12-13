@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -19,8 +20,9 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 	var server string
 	root.PersistentFlags().StringVar(&server, "server", "", "the Server to use (an rsand.yaml or ~/.ssh/config alias)")
 
+	configuration := sync.OnceValues(loadConfig)
 	resolve := func() (config.Server, config.DetachKey, error) {
-		cfg, err := loadConfig()
+		cfg, err := configuration()
 		if err != nil {
 			return config.Server{}, config.DetachKey{}, err
 		}
@@ -58,7 +60,8 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 		return c.Run()
 	}
 
-	root.AddCommand(&cobra.Command{
+	var templates bool
+	list := &cobra.Command{
 		Use:   "list",
 		Short: "List your Sandboxes",
 		Args:  cobra.NoArgs,
@@ -68,6 +71,9 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 				return err
 			}
 			defer func() { _ = c.Close() }()
+			if templates {
+				return listTemplates(cmd, c)
+			}
 			sandboxes, err := c.ListSandboxes(cmd.Context())
 			if err != nil {
 				return err
@@ -83,8 +89,9 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 			}
 			return w.Flush()
 		},
-	})
-	root.AddCommand(createCmd(connect, attach, serverConfig), killCmd(connect), attachCmd(connect, attach), extendCmd(connect, serverConfig), forwardCmd(serverTransport))
+	}
+	list.Flags().BoolVar(&templates, "templates", false, "list shared Templates instead of Sandboxes")
+	root.AddCommand(list, createCmd(connect, attach, serverConfig, configuration), killCmd(connect), saveCmd(connect), attachCmd(connect, attach), extendCmd(connect, serverConfig), forwardCmd(serverTransport))
 	return execute(root, args, stdout, stderr)
 }
 

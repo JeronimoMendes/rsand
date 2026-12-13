@@ -18,6 +18,10 @@ const (
 	MethodSessionList   = "session.list"
 	MethodServiceList   = "service.list"
 
+	MethodSandboxSave    = "sandbox.save"
+	MethodTemplateList   = "template.list"
+	MethodTemplateDelete = "template.delete"
+
 	// StreamDial opens a dial stream: once the Server answers it, the
 	// connection carries raw bytes to a port on the Sandbox's interface.
 	StreamDial = "dial"
@@ -111,6 +115,8 @@ type SandboxCreateParams struct {
 	TTL string `json:"ttl,omitempty"`
 	// Image is an outer image to start from instead of the Base Image.
 	Image string `json:"image,omitempty"`
+	// Template is a Template to start from; exclusive with Image.
+	Template string `json:"template,omitempty"`
 	// CPU and Memory default to the Server's caps.
 	CPU    int    `json:"cpu,omitempty"`
 	Memory string `json:"memory,omitempty"`
@@ -151,6 +157,22 @@ type ServiceListResult struct {
 
 // SandboxRef names one of the caller's Sandboxes.
 type SandboxRef struct {
+	Name string `json:"name"`
+}
+
+type SandboxSaveParams struct {
+	// Name is the Sandbox to save.
+	Name     string `json:"name"`
+	Template string `json:"template"`
+	// Replace allows replacing the caller's own Template of that name.
+	Replace bool `json:"replace,omitempty"`
+}
+
+type TemplateListResult struct {
+	Templates []Template `json:"templates"`
+}
+
+type TemplateRef struct {
 	Name string `json:"name"`
 }
 

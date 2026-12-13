@@ -48,6 +48,7 @@ const (
 
 	sandboxUser = "1000"
 	sandboxUID  = 1000
+	sandboxHome = "/home/rsand"
 	stopTimeout = 60
 	bootTimeout = 90 * time.Second
 	bootHook    = "/workspace/.rsand/boot"
@@ -74,6 +75,9 @@ type Backend struct {
 	// phase is booting or boot_failed for Sandboxes whose last boot is in
 	// progress or failed.
 	phase map[string]protocol.SandboxStatus
+	// operations excludes concurrent snapshot and destroy on a Sandbox.
+	operations map[string]bool
+	templateMu sync.RWMutex
 }
 
 func New(cfg Config) (*Backend, error) {
@@ -84,8 +88,10 @@ func New(cfg Config) (*Backend, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "sandboxes"), 0o700); err != nil {
-		return nil, err
+	for _, dir := range []string{"sandboxes", "templates"} {
+		if err := os.MkdirAll(filepath.Join(cfg.DataDir, dir), 0o700); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := os.Stat(cfg.TmuxBinary); err != nil {
 		return nil, fmt.Errorf("tmux for Sessions: %w", err)
@@ -93,7 +99,7 @@ func New(cfg Config) (*Backend, error) {
 	if err := os.WriteFile(filepath.Join(cfg.DataDir, "tmux.conf"), tmuxConf, 0o644); err != nil {
 		return nil, err
 	}
-	return &Backend{cfg: cfg, docker: cli, phase: map[string]protocol.SandboxStatus{}}, nil
+	return &Backend{cfg: cfg, docker: cli, phase: map[string]protocol.SandboxStatus{}, operations: map[string]bool{}}, nil
 }
 
 func containerName(name string) string { return "rsand-" + name }
@@ -117,14 +123,18 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 	}
 	progress(protocol.StatusCreating, "")
 
-	err = b.create(ctx, spec, memory, progress)
+	id, err := b.createContainer(ctx, spec, memory, progress)
+	if err != nil {
+		return protocol.Sandbox{}, errors.Join(err, os.RemoveAll(dir))
+	}
+	b.setPhase(spec.Name, protocol.StatusBooting)
+	if _, err := b.docker.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+		b.setPhase(spec.Name, "")
+		return protocol.Sandbox{}, errors.Join(err, b.destroy(context.WithoutCancel(ctx), spec.Name))
+	}
+	err = b.boot(ctx, spec.Name, progress)
 	if err != nil && protocol.CodeOf(err) != protocol.ErrBootFailed {
-		cleanup := func() error { return b.destroy(context.WithoutCancel(ctx), spec.Name) }
-		if protocol.CodeOf(err) == protocol.ErrNameTaken {
-			// The container is someone else's; only the directory is ours.
-			cleanup = func() error { return os.RemoveAll(dir) }
-		}
-		return protocol.Sandbox{}, errors.Join(err, cleanup())
+		return protocol.Sandbox{}, errors.Join(err, b.destroy(context.WithoutCancel(ctx), spec.Name))
 	}
 	s, getErr := b.GetSandbox(ctx, spec.Owner, spec.Name)
 	if getErr != nil {
@@ -133,23 +143,46 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 	return s, err
 }
 
-func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory int64, progress daemon.Progress) error {
+func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, memory int64, progress daemon.Progress) (string, error) {
 	dir := b.sandboxDir(spec.Name)
 	workspace, dockerData := filepath.Join(dir, "workspace"), filepath.Join(dir, "docker")
-	for _, d := range []string{workspace, dockerData} {
-		if err := os.Mkdir(d, 0o755); err != nil {
-			return err
+	image := cmp.Or(spec.Image, b.cfg.BaseImage)
+	source := "image:" + image
+	if spec.Template != "" {
+		// Keep the Template's image and files until ContainerCreate has used them.
+		b.templateMu.RLock()
+		defer b.templateMu.RUnlock()
+		t, err := b.readTemplate(spec.Template)
+		if err != nil {
+			return "", err
 		}
-	}
-	if err := os.Chown(workspace, sandboxUID, sandboxUID); err != nil {
-		return err
+		if err := copySnapshotData(ctx, t.dir, dir); err != nil {
+			return "", err
+		}
+		image, source = t.image(), "template:"+spec.Template
+	} else {
+		for _, d := range []string{workspace, dockerData} {
+			if err := os.Mkdir(d, 0o755); err != nil {
+				return "", err
+			}
+		}
+		if err := os.Chown(workspace, sandboxUID, sandboxUID); err != nil {
+			return "", err
+		}
+		if spec.Image != "" {
+			if err := b.ensureImage(ctx, image, progress); err != nil {
+				return "", err
+			}
+		}
 	}
 
-	image := cmp.Or(spec.Image, b.cfg.BaseImage)
-	if spec.Image != "" {
-		if err := b.ensureImage(ctx, image, progress); err != nil {
-			return err
-		}
+	// Keep home outside commits even before persistent Profiles are provisioned.
+	home := filepath.Join(dir, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.Chown(home, sandboxUID, sandboxUID); err != nil {
+		return "", err
 	}
 
 	pids := int64(4096)
@@ -158,11 +191,12 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 		Config: &container.Config{
 			Image:    image,
 			Hostname: spec.Name,
+			Env:      []string{"HOME=" + sandboxHome},
 			Labels: map[string]string{
 				labelOwner:     spec.Owner,
 				labelName:      spec.Name,
 				labelExpiresAt: spec.ExpiresAt.UTC().Format(time.RFC3339),
-				labelSource:    "image:" + image,
+				labelSource:    source,
 			},
 		},
 		HostConfig: &container.HostConfig{
@@ -170,6 +204,7 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 			Mounts: []mount.Mount{
 				{Type: mount.TypeBind, Source: workspace, Target: "/workspace"},
 				{Type: mount.TypeBind, Source: dockerData, Target: "/var/lib/docker"},
+				{Type: mount.TypeBind, Source: home, Target: sandboxHome},
 				{Type: mount.TypeBind, Source: b.cfg.TmuxBinary, Target: tmuxBinPath, ReadOnly: true},
 				{Type: mount.TypeBind, Source: filepath.Join(b.cfg.DataDir, "tmux.conf"), Target: tmuxConfPath, ReadOnly: true},
 			},
@@ -182,17 +217,9 @@ func (b *Backend) create(ctx context.Context, spec daemon.SandboxSpec, memory in
 		},
 	})
 	if cerrdefs.IsConflict(err) {
-		return protocol.NewError(protocol.ErrNameTaken, "a Sandbox named "+spec.Name+" already exists")
+		return "", protocol.NewError(protocol.ErrNameTaken, "a Sandbox named "+spec.Name+" already exists")
 	}
-	if err != nil {
-		return err
-	}
-	b.setPhase(spec.Name, protocol.StatusBooting)
-	if _, err := b.docker.ContainerStart(ctx, res.ID, client.ContainerStartOptions{}); err != nil {
-		b.setPhase(spec.Name, "")
-		return err
-	}
-	return b.boot(ctx, spec.Name, progress)
+	return res.ID, err
 }
 
 // Restart boots every Sandbox again, starting its container if the Host
@@ -324,15 +351,15 @@ func (b *Backend) registryAuth(image string) (string, error) {
 }
 
 // startDocker starts the Sandbox's inner dockerd, unless it is already up,
-// and waits until the Sandbox user can reach it. Pid files left by a commit
-// would stop dockerd starting.
+// and waits until the Sandbox user can reach it. A committed image may contain
+// stale pid files and containerd task directories.
 func (b *Backend) startDocker(ctx context.Context, id string) error {
 	if _, err := b.exec(ctx, id, sandboxUser, "docker", "info"); err == nil {
 		return nil
 	}
 	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User: "0",
-		Cmd: []string{"sh", "-c", "rm -f /var/run/docker.pid /run/docker/containerd/containerd.pid /var/run/docker/containerd/containerd.pid; " +
+		Cmd: []string{"sh", "-c", "rm -rf /var/run/docker && rm -f /var/run/docker.pid /var/run/docker.sock && " +
 			"exec dockerd >/var/log/dockerd.log 2>&1"},
 	})
 	if err != nil {
@@ -434,8 +461,13 @@ func (b *Backend) GetSandbox(ctx context.Context, owner, name string) (protocol.
 }
 
 func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {
-	if _, err := b.inspect(ctx, owner, name); err != nil {
+	c, unlock, err := b.beginSandboxOperation(ctx, owner, name)
+	if err != nil {
 		return err
+	}
+	defer unlock()
+	if c.State.Paused {
+		return sandboxBusy(name)
 	}
 	return b.destroy(ctx, name)
 }
@@ -443,8 +475,13 @@ func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {
 // ExtendSandbox writes the new Expiry to the Sandbox's data directory, where
 // it overrides the immutable label.
 func (b *Backend) ExtendSandbox(ctx context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error) {
-	if _, err := b.inspect(ctx, owner, name); err != nil {
+	c, unlock, err := b.beginSandboxOperation(ctx, owner, name)
+	if err != nil {
 		return protocol.Sandbox{}, err
+	}
+	defer unlock()
+	if c.State.Paused {
+		return protocol.Sandbox{}, sandboxBusy(name)
 	}
 	if err := os.WriteFile(b.expiresAtFile(name), []byte(expiresAt.UTC().Format(time.RFC3339)), 0o600); err != nil {
 		return protocol.Sandbox{}, err
@@ -460,6 +497,9 @@ func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int)
 	c, err := b.inspect(ctx, owner, name)
 	if err != nil {
 		return nil, err
+	}
+	if b.status(name, c.State) == protocol.StatusPaused {
+		return nil, sandboxBusy(name)
 	}
 	var addr netip.Addr
 	if c.NetworkSettings != nil {
@@ -487,6 +527,9 @@ func (b *Backend) ListServices(ctx context.Context, owner, name string) ([]proto
 	sandbox, err := b.inspect(ctx, owner, name)
 	if err != nil {
 		return nil, err
+	}
+	if b.status(name, sandbox.State) == protocol.StatusPaused {
+		return nil, sandboxBusy(name)
 	}
 	out, err := b.exec(ctx, sandbox.ID, sandboxUser, "sh", "-c", `ids=$(docker ps -q) && { [ -z "$ids" ] || docker container inspect $ids; }`)
 	if err != nil {
