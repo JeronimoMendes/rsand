@@ -199,6 +199,10 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 		return "", err
 	}
 
+	networkID, err := b.createNetwork(ctx, spec.Name)
+	if err != nil {
+		return "", err
+	}
 	pids := int64(4096)
 	res, err := b.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: containerName(spec.Name),
@@ -214,7 +218,8 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 			},
 		},
 		HostConfig: &container.HostConfig{
-			Runtime: b.cfg.Runtime,
+			NetworkMode: container.NetworkMode(networkName(spec.Name)),
+			Runtime:     b.cfg.Runtime,
 			Mounts: []mount.Mount{
 				{Type: mount.TypeBind, Source: workspace, Target: "/workspace"},
 				{Type: mount.TypeBind, Source: dockerData, Target: "/var/lib/docker"},
@@ -230,15 +235,21 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 			},
 		},
 	})
-	if cerrdefs.IsConflict(err) {
-		return "", protocol.NewError(protocol.ErrNameTaken, "a Sandbox named "+spec.Name+" already exists")
+	if err != nil {
+		if cerrdefs.IsConflict(err) {
+			err = protocol.NewError(protocol.ErrNameTaken, "a Sandbox named "+spec.Name+" already exists")
+		}
+		return "", errors.Join(err, b.removeNetwork(context.WithoutCancel(ctx), networkID))
 	}
-	return res.ID, err
+	return res.ID, nil
 }
 
 // Restart boots every Sandbox again, starting its container if the Host
 // rebooted. The daemon calls it on start; boots run in the background.
 func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
+	if err := protectHost(ctx); err != nil {
+		return err
+	}
 	list, err := b.docker.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: client.Filters{}.Add("label", labelName),
@@ -517,10 +528,15 @@ func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int)
 	}
 	var addr netip.Addr
 	if c.NetworkSettings != nil {
-		for _, n := range c.NetworkSettings.Networks {
-			if n != nil && n.IPAddress.IsValid() {
-				addr = n.IPAddress
-				break
+		networks := c.NetworkSettings.Networks
+		if n := networks[networkName(name)]; n != nil {
+			addr = n.IPAddress
+		} else {
+			for _, n := range networks {
+				if n != nil && n.IPAddress.IsValid() {
+					addr = n.IPAddress
+					break
+				}
 			}
 		}
 	}
