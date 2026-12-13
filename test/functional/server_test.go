@@ -33,6 +33,11 @@ func connectWith(t *testing.T, limits protocol.Limits, allowedRegistries []strin
 // the rsand-server bridge over the local-exec transport.
 func connectTransport(t *testing.T, limits protocol.Limits, allowedRegistries []string) (*client.Client, transport.Transport) {
 	t.Helper()
+	return connectBackend(t, daemon.Config{Limits: limits, AllowedRegistries: allowedRegistries}, memory.New())
+}
+
+func connectBackend(t *testing.T, cfg daemon.Config, backend daemon.Backend) (*client.Client, transport.Transport) {
+	t.Helper()
 	ctx := t.Context()
 	bin := filepath.Join(t.TempDir(), "rsand-server")
 	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/rsand-server").CombinedOutput(); err != nil {
@@ -59,12 +64,8 @@ func connectTransport(t *testing.T, limits protocol.Limits, allowedRegistries []
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := daemon.New(daemon.Config{
-		Name:              "testsrv",
-		Group:             group.Name,
-		Limits:            limits,
-		AllowedRegistries: allowedRegistries,
-	}, memory.New())
+	cfg.Name, cfg.Group = "testsrv", group.Name
+	d := daemon.New(cfg, backend)
 	go func() { _ = d.Serve(ctx, ln) }()
 	t.Setenv("RSAND_SOCKET", socket)
 

@@ -17,6 +17,34 @@ import (
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
+func TestAttachedClientsSeeBothExpiryNotices(t *testing.T) {
+	serverConfig(t, "expiry_notice_offsets: [8s, 3s]")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "rsand")
+	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/rsand").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	ctx := t.Context()
+	c := connectSSH(t)
+	s, err := c.CreateSandbox(ctx, protocol.SandboxCreateParams{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exec.Command(bin, "kill", s.Name, "--server", testhost.Host()).Run() })
+
+	a := startTerminal(t, dir, bin, "--server", testhost.Host(), "attach", s.Name, "--", "sh", "-c", "echo notice-test-ready; exec sleep 60")
+	a.waitFor(`notice-test-ready`)
+	b := startTerminal(t, dir, bin, "--server", testhost.Host(), "attach", s.Name)
+	b.waitFor(`notice-test-ready`)
+	if _, err := c.ExtendSandbox(ctx, protocol.SandboxExtendParams{Name: s.Name, TTL: "14s"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, term := range []*terminal{a, b} {
+		term.waitFor(`Sandbox expires in 8s`)
+		term.waitFor(`Sandbox expires in 3s`)
+	}
+}
+
 func TestExpiryWithNoClientAndAcrossDaemonRestarts(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "rsand")
 	if out, err := exec.Command("go", "build", "-o", bin, "../../cmd/rsand").CombinedOutput(); err != nil {

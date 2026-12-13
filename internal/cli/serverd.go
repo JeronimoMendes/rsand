@@ -47,12 +47,13 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		d := daemon.New(daemon.Config{
-			Name:              *name,
-			Group:             *group,
-			Capabilities:      []protocol.Capability{protocol.CapServices, protocol.CapFork},
-			Limits:            cfg.Limits,
-			AllowedRegistries: cfg.AllowedRegistries,
-			Logger:            log,
+			Name:                *name,
+			Group:               *group,
+			Capabilities:        []protocol.Capability{protocol.CapServices, protocol.CapFork},
+			Limits:              cfg.Limits,
+			AllowedRegistries:   cfg.AllowedRegistries,
+			ExpiryNoticeOffsets: cfg.ExpiryNoticeOffsets,
+			Logger:              log,
 		}, backend)
 		if err := d.Restore(ctx); err != nil {
 			return err

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -46,7 +47,7 @@ func (d *Daemon) extend(ctx context.Context, owner string, p protocol.SandboxExt
 	return s, nil
 }
 
-// Restore reschedules every Sandbox's Expiry timer on daemon start; timers
+// Restore reschedules every Sandbox's timers on daemon start; Expiry timers
 // of Sandboxes that expired while the daemon was down fire at once.
 func (d *Daemon) Restore(ctx context.Context) error {
 	all, err := d.backend.AllSandboxes(ctx)
@@ -74,36 +75,86 @@ func (d *Daemon) expire(owner, name string) {
 	}
 	if err != nil && protocol.CodeOf(err) != protocol.ErrNotFound {
 		d.log.Error("expire sandbox", "owner", owner, "sandbox", name, "err", err)
-		d.timers.schedule(protocol.Sandbox{Owner: owner, Name: name, ExpiresAt: time.Now().Add(time.Minute)}, d.expire)
+		d.timers.replace(protocol.Sandbox{Owner: owner, Name: name, ExpiresAt: time.Now().Add(time.Minute)}, d.expire, nil)
 	}
 }
 
-// timers holds one Expiry timer per Sandbox.
+func (d *Daemon) notice(ctx context.Context, s protocol.Sandbox, offset time.Duration) {
+	ctx, cancel := context.WithDeadline(ctx, s.ExpiresAt)
+	defer cancel()
+	lead := offset.String()
+	switch {
+	case offset == time.Minute:
+		lead = "1 minute"
+	case offset%time.Minute == 0:
+		lead = fmt.Sprintf("%d minutes", offset/time.Minute)
+	}
+	message := fmt.Sprintf("rsand: this Sandbox expires in %s. Run `rsand extend` to keep it.", lead)
+	if err := d.backend.NotifySessions(ctx, s, message); err != nil && ctx.Err() == nil && protocol.CodeOf(err) != protocol.ErrNotFound {
+		d.log.Warn("expiry notice", "owner", s.Owner, "sandbox", s.Name, "err", err)
+	}
+}
+
+// timers holds the Expiry and notice timers for each Sandbox.
 type timers struct {
-	mu sync.Mutex
-	m  map[[2]string]*time.Timer
+	mu      sync.Mutex
+	m       map[[2]string]*sandboxTimers
+	offsets [2]time.Duration
+	notice  func(context.Context, protocol.Sandbox, time.Duration)
+}
+
+type sandboxTimers struct {
+	expiry  *time.Timer
+	notices []*time.Timer
+	cancel  context.CancelFunc
+}
+
+func (s *sandboxTimers) stop() {
+	s.cancel()
+	s.expiry.Stop()
+	for _, notice := range s.notices {
+		notice.Stop()
+	}
 }
 
 func (t *timers) schedule(s protocol.Sandbox, fire func(owner, name string)) {
+	t.replace(s, fire, t.notice)
+}
+
+func (t *timers) replace(s protocol.Sandbox, fire func(owner, name string), notify func(context.Context, protocol.Sandbox, time.Duration)) {
 	key := [2]string{s.Owner, s.Name}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if old := t.m[key]; old != nil {
-		old.Stop()
+		old.stop()
 	}
 	if t.m == nil {
-		t.m = map[[2]string]*time.Timer{}
+		t.m = map[[2]string]*sandboxTimers{}
 	}
-	var timer *time.Timer
-	timer = time.AfterFunc(time.Until(s.ExpiresAt), func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	set := &sandboxTimers{cancel: cancel}
+	t.m[key] = set
+	set.expiry = time.AfterFunc(time.Until(s.ExpiresAt), func() {
 		t.mu.Lock()
-		if t.m[key] == timer {
+		active := t.m[key] == set
+		if active {
+			set.stop()
 			delete(t.m, key)
 		}
 		t.mu.Unlock()
-		fire(s.Owner, s.Name)
+		if active {
+			fire(s.Owner, s.Name)
+		}
 	})
-	t.m[key] = timer
+	for _, offset := range t.offsets {
+		if delay := time.Until(s.ExpiresAt.Add(-offset)); notify != nil && delay > 0 {
+			set.notices = append(set.notices, time.AfterFunc(delay, func() {
+				if ctx.Err() == nil {
+					notify(ctx, s, offset)
+				}
+			}))
+		}
+	}
 }
 
 func (t *timers) cancel(owner, name string) {
@@ -111,7 +162,7 @@ func (t *timers) cancel(owner, name string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if old := t.m[key]; old != nil {
-		old.Stop()
+		old.stop()
 		delete(t.m, key)
 	}
 }
