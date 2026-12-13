@@ -62,6 +62,16 @@ case "$code" in 7|28) ;; *) echo "access to the source Sandbox: curl exited $cod
   echo 'the Host SSH service is reachable'; exit 1
 fi`, "bash", gateway)
 	})
+	t.Run("Docker-published Host service", func(t *testing.T) {
+		id := strings.TrimSpace(testhost.Run(t, "docker", "run", "--rm", "-d", "-p", "5000", "registry:2"))
+		t.Cleanup(func() { testhost.Run(t, "docker", "rm", "-f", id) })
+		port := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", `{{(index (index .NetworkSettings.Ports "5000/tcp") 0).HostPort}}`, id))
+		gateway := strings.TrimSpace(run(t, peer, "sh", "-ec", `ip -4 route show default | cut -d' ' -f3`))
+		url := "http://" + gateway + ":" + port + "/v2/"
+		testhost.Run(t, "curl", "--noproxy", "*", "-fsS", "--retry", "5", "--retry-connrefused", "--max-time", "3", url)
+		run(t, peer, "sh", "-ec", `code=0; curl --noproxy '*' -sS --connect-timeout 3 --max-time 4 "$1" || code=$?
+case "$code" in 7|28) ;; *) echo "access to the published Host service: curl exited $code"; exit 1 ;; esac`, "sh", url)
+	})
 	t.Run("internet", func(t *testing.T) {
 		run(t, peer, "curl", "--noproxy", "*", "-fsS", "--max-time", "15", "https://example.com/")
 	})

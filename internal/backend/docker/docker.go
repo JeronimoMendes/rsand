@@ -271,7 +271,7 @@ func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	b.cacheGateway = gateway
-	if err := protectHost(ctx); err != nil {
+	if err := protectHost(ctx, gateway); err != nil {
 		return err
 	}
 	list, err := b.docker.ContainerList(ctx, client.ContainerListOptions{
