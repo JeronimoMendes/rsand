@@ -99,6 +99,9 @@ func (c *Config) merge(home, path string) error {
 		if srv.Host == "" {
 			srv.Host = alias
 		}
+		if err := validateHost(srv.Host); err != nil {
+			return fmt.Errorf("servers.%s.host: %w", alias, err)
+		}
 		if s.TTL != "" {
 			if srv.TTL, err = time.ParseDuration(s.TTL); err != nil {
 				return fmt.Errorf("servers.%s.ttl: %w", alias, err)
@@ -152,8 +155,19 @@ func (c Config) Server(flag string) (Server, error) {
 		}
 		return Server{}, errors.New("no Server given: pass --server <ssh-alias>")
 	}
-	if s, ok := c.Servers[name]; ok {
-		return s, nil
+	s, ok := c.Servers[name]
+	if !ok {
+		s = Server{Host: name}
 	}
-	return Server{Host: name}, nil
+	if err := validateHost(s.Host); err != nil {
+		return Server{}, err
+	}
+	return s, nil
+}
+
+func validateHost(host string) error {
+	if strings.HasPrefix(host, "-") {
+		return errors.New("an SSH host cannot start with a dash")
+	}
+	return nil
 }

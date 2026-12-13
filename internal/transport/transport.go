@@ -32,7 +32,7 @@ type Transport interface {
 
 // SSH reaches the Server through an ~/.ssh/config alias or hostname.
 func SSH(host string) Transport {
-	return sshTransport{command{argv: []string{"ssh", "-T", "-e", "none", host, "rsand-server"}, remoteShell: true}, host}
+	return sshTransport{command{argv: []string{"ssh", "-T", "-e", "none", "--", host, "rsand-server"}, remoteShell: true}, host}
 }
 
 type sshTransport struct {
@@ -49,7 +49,7 @@ func (s sshTransport) Attach(ctx context.Context, tty bool, args ...string) *exe
 	for _, a := range args {
 		remote = append(remote, quote(a))
 	}
-	return exec.CommandContext(ctx, "ssh", mode, "-e", "none", "-q", s.host, strings.Join(remote, " "))
+	return exec.CommandContext(ctx, "ssh", mode, "-e", "none", "-q", "--", s.host, strings.Join(remote, " "))
 }
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

@@ -60,6 +60,14 @@ template: backend-monorepo
 	}
 }
 
+func TestProjectConfigRejectsSSHOptionAsHost(t *testing.T) {
+	home, project := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(project, "rsand.yaml"), "servers:\n  lab: {host: '-V'}\n")
+	if _, err := config.Load(home, project); err == nil {
+		t.Fatal("rsand.yaml accepted an SSH option as a host")
+	}
+}
+
 func TestServerSelectionPrecedence(t *testing.T) {
 	two := config.Config{Servers: map[string]config.Server{
 		"a": {Host: "host-a", TTL: time.Hour},
