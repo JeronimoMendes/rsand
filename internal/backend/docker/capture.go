@@ -25,7 +25,7 @@ func (b *Backend) discardForkImage(ctx context.Context, name string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if _, err := b.docker.ImageRemove(ctx, forkImage(name), client.ImageRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
-		slog.Error("remove Fork snapshot", "sandbox", name, "err", err)
+		slog.Error("remove Fork image", "sandbox", name, "err", err)
 	}
 }
 
@@ -59,9 +59,8 @@ func (b *Backend) beginSandboxOperation(ctx context.Context, owner, name string)
 	return c, unlock, nil
 }
 
-// snapshot captures a Sandbox into a caller-owned image reference and directory.
-// The caller publishes or cleans up those artifacts after this step returns.
-func (b *Backend) snapshot(ctx context.Context, owner, name, dest string, commit client.ContainerCommitOptions) (source protocol.Source, err error) {
+// capture leaves the image and files for the caller to publish or clean up.
+func (b *Backend) capture(ctx context.Context, owner, name, dest string, commit client.ContainerCommitOptions) (source protocol.Source, err error) {
 	c, unlock, err := b.beginSandboxOperation(ctx, owner, name)
 	if err != nil {
 		return source, err
@@ -95,10 +94,10 @@ func (b *Backend) snapshot(ctx context.Context, owner, name, dest string, commit
 		return source, err
 	}
 	// Docker commit excludes bind mounts. Only these two mounts are copied, not the Profile.
-	return s.Source, copySnapshotData(ctx, b.sandboxDir(name), dest)
+	return s.Source, copyCapturedData(ctx, b.sandboxDir(name), dest)
 }
 
-func copySnapshotData(ctx context.Context, source, dest string) error {
+func copyCapturedData(ctx context.Context, source, dest string) error {
 	out, err := exec.CommandContext(ctx, "cp", "-a", "--reflink=auto", "--",
 		filepath.Join(source, "workspace"), filepath.Join(source, "docker"), dest).CombinedOutput()
 	if err != nil {

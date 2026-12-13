@@ -17,7 +17,7 @@ import (
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
-const snapshotPrefix = ".snapshot-"
+const capturePrefix = ".snapshot-"
 
 type savedTemplate struct {
 	protocol.Template
@@ -25,7 +25,7 @@ type savedTemplate struct {
 }
 
 func (t savedTemplate) image() string {
-	return "rsand-template/snapshot:" + strings.TrimPrefix(filepath.Base(t.dir), snapshotPrefix)
+	return "rsand-template/snapshot:" + strings.TrimPrefix(filepath.Base(t.dir), capturePrefix)
 }
 
 func (b *Backend) templatesDir() string { return filepath.Join(b.cfg.DataDir, "templates") }
@@ -38,8 +38,8 @@ func (b *Backend) readTemplate(name string) (savedTemplate, error) {
 	if err != nil {
 		return savedTemplate{}, err
 	}
-	if filepath.Base(generation) != generation || !strings.HasPrefix(generation, snapshotPrefix) {
-		return savedTemplate{}, fmt.Errorf("invalid snapshot reference for Template %s", name)
+	if filepath.Base(generation) != generation || !strings.HasPrefix(generation, capturePrefix) {
+		return savedTemplate{}, fmt.Errorf("invalid capture reference for Template %s", name)
 	}
 	t := savedTemplate{dir: filepath.Join(b.templatesDir(), generation)}
 	data, err := os.ReadFile(filepath.Join(t.dir, "template.json"))
@@ -78,7 +78,7 @@ func (b *Backend) SaveSandbox(ctx context.Context, owner, name, template string,
 	if err != nil {
 		return protocol.Template{}, err
 	}
-	dir, err := os.MkdirTemp(b.templatesDir(), snapshotPrefix)
+	dir, err := os.MkdirTemp(b.templatesDir(), capturePrefix)
 	if err != nil {
 		return protocol.Template{}, err
 	}
@@ -89,7 +89,7 @@ func (b *Backend) SaveSandbox(ctx context.Context, owner, name, template string,
 			b.discardTemplate(ctx, t)
 		}
 	}()
-	t.Source, err = b.snapshot(ctx, owner, name, t.dir, client.ContainerCommitOptions{Reference: t.image()})
+	t.Source, err = b.capture(ctx, owner, name, t.dir, client.ContainerCommitOptions{Reference: t.image()})
 	if err != nil {
 		return protocol.Template{}, err
 	}
@@ -176,7 +176,7 @@ func (b *Backend) discardTemplate(ctx context.Context, t savedTemplate) {
 		err = nil
 	}
 	if err := errors.Join(err, os.RemoveAll(t.dir)); err != nil {
-		slog.Error("remove Template snapshot", "template", t.Name, "err", err)
+		slog.Error("remove Template capture", "template", t.Name, "err", err)
 	}
 }
 

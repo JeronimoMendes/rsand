@@ -77,7 +77,7 @@ type Backend struct {
 	// phase is booting or boot_failed for Sandboxes whose last boot is in
 	// progress or failed.
 	phase map[string]protocol.SandboxStatus
-	// operations excludes concurrent snapshot and destroy on a Sandbox.
+	// operations excludes concurrent capture and destroy on a Sandbox.
 	operations map[string]bool
 	templateMu sync.RWMutex
 }
@@ -176,7 +176,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 	case protocol.SourceFork:
 		image = forkImage(spec.Name)
 		commit := client.ContainerCommitOptions{Reference: image, Changes: []string{"LABEL " + labelForkImage + "=true"}}
-		if _, err := b.snapshot(ctx, spec.Owner, source.Fork, dir, commit); err != nil {
+		if _, err := b.capture(ctx, spec.Owner, source.Fork, dir, commit); err != nil {
 			return "", err
 		}
 	case protocol.SourceTemplate:
@@ -187,7 +187,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 		if err != nil {
 			return "", err
 		}
-		if err := copySnapshotData(ctx, t.dir, dir); err != nil {
+		if err := copyCapturedData(ctx, t.dir, dir); err != nil {
 			return "", err
 		}
 		image = t.image()
@@ -373,7 +373,7 @@ func (b *Backend) ensureImage(ctx context.Context, image string, progress daemon
 		return "", err
 	}
 	if ins.Config != nil && ins.Config.Labels[labelForkImage] == "true" {
-		return "", protocol.NewError(protocol.ErrUnsupported, "a Fork snapshot cannot be used as an image")
+		return "", protocol.NewError(protocol.ErrUnsupported, "a Fork's image cannot be selected with --image")
 	}
 	return ins.ID, nil
 }
