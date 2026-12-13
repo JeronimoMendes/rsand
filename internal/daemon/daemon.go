@@ -82,12 +82,8 @@ type TTY struct {
 type SandboxSpec struct {
 	Owner string
 	Name  string
-	// Image is an outer image the Server allowed, or empty for the Base Image.
-	Image string
-	// Template is a named Template, exclusive with Image.
-	Template string
-	// From is a Sandbox to Fork, exclusive with Image and Template.
-	From      string
+	// An empty Source requests the Base Image.
+	Source    protocol.Source
 	ExpiresAt time.Time
 	Resources protocol.Resources
 }

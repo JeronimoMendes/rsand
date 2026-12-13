@@ -82,13 +82,6 @@ type Sandbox struct {
 	Size      int64         `json:"size,omitempty"`
 }
 
-// Source is where a Sandbox came from; exactly one field is set.
-type Source struct {
-	Template string `json:"template,omitempty"`
-	Image    string `json:"image,omitempty"`
-	Fork     string `json:"fork,omitempty"`
-}
-
 type Resources struct {
 	CPU    int    `json:"cpu"`
 	Memory string `json:"memory"`

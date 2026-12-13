@@ -40,6 +40,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 	if err != nil {
 		return protocol.Sandbox{}, err
 	}
+	var source protocol.Source
 	switch {
 	case p.Template != "" && p.Image != "":
 		return protocol.Sandbox{}, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "template and image are mutually exclusive"}
@@ -50,7 +51,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 		if !validName.MatchString(p.From) {
 			return protocol.Sandbox{}, protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+p.From)
 		}
-		p.Image, p.Template = "", ""
+		source = protocol.Source{Fork: p.From}
 	case p.Template != "":
 		if _, err := d.templates(); err != nil {
 			return protocol.Sandbox{}, err
@@ -58,10 +59,12 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 		if err := checkTemplateName(p.Template); err != nil {
 			return protocol.Sandbox{}, err
 		}
+		source = protocol.Source{Template: p.Template}
 	default:
 		if err := d.checkImage(p.Image); err != nil {
 			return protocol.Sandbox{}, err
 		}
+		source = protocol.Source{Image: p.Image}
 	}
 	release, err := d.reserve(ctx, owner)
 	if err != nil {
@@ -71,9 +74,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 	spec := SandboxSpec{
 		Owner:     owner,
 		Name:      p.Name,
-		Image:     p.Image,
-		Template:  p.Template,
-		From:      p.From,
+		Source:    source,
 		ExpiresAt: expiresAt,
 		Resources: resources,
 	}

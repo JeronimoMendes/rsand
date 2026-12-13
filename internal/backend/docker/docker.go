@@ -146,7 +146,7 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 	}
 	progress(protocol.StatusCreating, "")
 
-	fork := spec.From != ""
+	fork := spec.Source.Kind() == protocol.SourceFork
 	id, err := b.createContainer(ctx, spec, memory, progress)
 	if err != nil {
 		if fork {
@@ -173,28 +173,30 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, memory int64, progress daemon.Progress) (string, error) {
 	dir := b.sandboxDir(spec.Name)
 	workspace, dockerData := filepath.Join(dir, "workspace"), filepath.Join(dir, "docker")
-	image := cmp.Or(spec.Image, b.cfg.BaseImage)
-	source := "image:" + image
-	switch {
-	case spec.From != "":
-		image, source = forkImage(spec.Name), "fork:"+spec.From
+	var image string
+	source := spec.Source
+	switch source.Kind() {
+	case protocol.SourceFork:
+		image = forkImage(spec.Name)
 		commit := client.ContainerCommitOptions{Reference: image, Changes: []string{"LABEL " + labelForkImage + "=true"}}
-		if _, err := b.snapshot(ctx, spec.Owner, spec.From, dir, commit); err != nil {
+		if _, err := b.snapshot(ctx, spec.Owner, source.Fork, dir, commit); err != nil {
 			return "", err
 		}
-	case spec.Template != "":
+	case protocol.SourceTemplate:
 		// Keep the Template's image and files until ContainerCreate has used them.
 		b.templateMu.RLock()
 		defer b.templateMu.RUnlock()
-		t, err := b.readTemplate(spec.Template)
+		t, err := b.readTemplate(source.Template)
 		if err != nil {
 			return "", err
 		}
 		if err := copySnapshotData(ctx, t.dir, dir); err != nil {
 			return "", err
 		}
-		image, source = t.image(), "template:"+spec.Template
+		image = t.image()
 	default:
+		image = cmp.Or(source.Image, b.cfg.BaseImage)
+		source.Image = image
 		for _, d := range []string{workspace, dockerData} {
 			if err := os.Mkdir(d, 0o755); err != nil {
 				return "", err
@@ -203,7 +205,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 		if err := os.Chown(workspace, sandboxUID, sandboxUID); err != nil {
 			return "", err
 		}
-		if spec.Image != "" {
+		if spec.Source.Image != "" {
 			id, err := b.ensureImage(ctx, image, progress)
 			if err != nil {
 				return "", err
@@ -231,7 +233,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 				labelOwner:     spec.Owner,
 				labelName:      spec.Name,
 				labelExpiresAt: spec.ExpiresAt.UTC().Format(time.RFC3339),
-				labelSource:    source,
+				labelSource:    source.String(),
 				labelForkImage: "", // Do not inherit the marker into later commits.
 			},
 		},
@@ -288,7 +290,7 @@ func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
 			live = append(live, c)
 			continue
 		}
-		if err := b.destroy(ctx, name, strings.HasPrefix(c.Labels[labelSource], "fork:")); err != nil {
+		if err := b.destroy(ctx, name, protocol.ParseSource(c.Labels[labelSource]).Kind() == protocol.SourceFork); err != nil {
 			log.Error("expire Sandbox before boot", "sandbox", name, "err", err)
 		}
 	}
@@ -570,7 +572,7 @@ func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {
 	if c.State.Paused {
 		return sandboxBusy(name)
 	}
-	return b.destroy(ctx, name, strings.HasPrefix(c.Config.Labels[labelSource], "fork:"))
+	return b.destroy(ctx, name, protocol.ParseSource(c.Config.Labels[labelSource]).Kind() == protocol.SourceFork)
 }
 
 // ExtendSandbox writes the new Expiry to the Sandbox's data directory, where
@@ -738,16 +740,7 @@ func (b *Backend) sandbox(c container.InspectResponse) protocol.Sandbox {
 	}
 	s.CreatedAt, _ = time.Parse(time.RFC3339Nano, c.Created)
 	s.ExpiresAt = b.expiry(name, labels[labelExpiresAt])
-	if kind, ref, ok := strings.Cut(labels[labelSource], ":"); ok {
-		switch kind {
-		case "image":
-			s.Source.Image = ref
-		case "template":
-			s.Source.Template = ref
-		case "fork":
-			s.Source.Fork = ref
-		}
-	}
+	s.Source = protocol.ParseSource(labels[labelSource])
 	if c.HostConfig != nil {
 		s.Resources = protocol.Resources{CPU: int(c.HostConfig.NanoCPUs / 1e9), Memory: formatMemory(c.HostConfig.Memory)}
 	}
