@@ -43,6 +43,14 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 	switch {
 	case p.Template != "" && p.Image != "":
 		return protocol.Sandbox{}, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "template and image are mutually exclusive"}
+	case p.From != "":
+		if !slices.Contains(d.cfg.Capabilities, protocol.CapFork) {
+			return protocol.Sandbox{}, protocol.NewError(protocol.ErrUnsupported, "this Server doesn't support fork")
+		}
+		if !validName.MatchString(p.From) {
+			return protocol.Sandbox{}, protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+p.From)
+		}
+		p.Image, p.Template = "", ""
 	case p.Template != "":
 		if _, err := d.templates(); err != nil {
 			return protocol.Sandbox{}, err
@@ -65,6 +73,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 		Name:      p.Name,
 		Image:     p.Image,
 		Template:  p.Template,
+		From:      p.From,
 		ExpiresAt: expiresAt,
 		Resources: resources,
 	}

@@ -66,7 +66,7 @@ func createCmd(connect connectFunc, attach attachFunc, serverConfig func() (conf
 			if detach && len(args) > 0 {
 				return errors.New("--detach starts no Session: drop -- <cmd>")
 			}
-			if !cmd.Flags().Changed("template") && !cmd.Flags().Changed("image") {
+			if params.From == "" && !cmd.Flags().Changed("template") && !cmd.Flags().Changed("image") {
 				cfg, err := configuration()
 				if err != nil {
 					return err
@@ -107,6 +107,7 @@ func createCmd(connect connectFunc, attach attachFunc, serverConfig func() (conf
 	cmd.Flags().DurationVar(&ttl, "ttl", 0, "how long the Sandbox lives, clamped to the Server's maximum (default: the Server's)")
 	cmd.Flags().StringVar(&params.Image, "image", "", "start from this image instead of the Server's Base Image")
 	cmd.Flags().StringVar(&params.Template, "template", "", "start from this Template")
+	cmd.Flags().StringVar(&params.From, "from", "", "Fork this Sandbox")
 	cmd.MarkFlagsMutuallyExclusive("template", "image")
 	cmd.Flags().IntVar(&params.CPU, "cpu", 0, "CPUs for the Sandbox (default: the Server's cap)")
 	cmd.Flags().StringVar(&params.Memory, "memory", "", "memory for the Sandbox, e.g. 4g (default: the Server's cap)")

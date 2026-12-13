@@ -142,18 +142,22 @@ func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, pr
 	}
 	progress(protocol.StatusCreating, "")
 
+	fork := spec.From != ""
 	id, err := b.createContainer(ctx, spec, memory, progress)
 	if err != nil {
+		if fork {
+			b.discardForkImage(ctx, spec.Name)
+		}
 		return protocol.Sandbox{}, errors.Join(err, os.RemoveAll(dir))
 	}
 	b.setPhase(spec.Name, protocol.StatusBooting)
 	if _, err := b.docker.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
 		b.setPhase(spec.Name, "")
-		return protocol.Sandbox{}, errors.Join(err, b.destroy(context.WithoutCancel(ctx), spec.Name))
+		return protocol.Sandbox{}, errors.Join(err, b.destroy(context.WithoutCancel(ctx), spec.Name, fork))
 	}
 	err = b.boot(ctx, spec.Name, progress)
 	if err != nil && protocol.CodeOf(err) != protocol.ErrBootFailed {
-		return protocol.Sandbox{}, errors.Join(err, b.destroy(context.WithoutCancel(ctx), spec.Name))
+		return protocol.Sandbox{}, errors.Join(err, b.destroy(context.WithoutCancel(ctx), spec.Name, fork))
 	}
 	s, getErr := b.GetSandbox(ctx, spec.Owner, spec.Name)
 	if getErr != nil {
@@ -167,7 +171,14 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 	workspace, dockerData := filepath.Join(dir, "workspace"), filepath.Join(dir, "docker")
 	image := cmp.Or(spec.Image, b.cfg.BaseImage)
 	source := "image:" + image
-	if spec.Template != "" {
+	switch {
+	case spec.From != "":
+		image, source = forkImage(spec.Name), "fork:"+spec.From
+		commit := client.ContainerCommitOptions{Reference: image, Changes: []string{"LABEL " + labelForkImage + "=true"}}
+		if _, err := b.snapshot(ctx, spec.Owner, spec.From, dir, commit); err != nil {
+			return "", err
+		}
+	case spec.Template != "":
 		// Keep the Template's image and files until ContainerCreate has used them.
 		b.templateMu.RLock()
 		defer b.templateMu.RUnlock()
@@ -179,7 +190,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 			return "", err
 		}
 		image, source = t.image(), "template:"+spec.Template
-	} else {
+	default:
 		for _, d := range []string{workspace, dockerData} {
 			if err := os.Mkdir(d, 0o755); err != nil {
 				return "", err
@@ -189,9 +200,11 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 			return "", err
 		}
 		if spec.Image != "" {
-			if err := b.ensureImage(ctx, image, progress); err != nil {
+			id, err := b.ensureImage(ctx, image, progress)
+			if err != nil {
 				return "", err
 			}
+			image = id
 		}
 	}
 	profile, err := b.prepareProfile(spec.Owner)
@@ -215,6 +228,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 				labelName:      spec.Name,
 				labelExpiresAt: spec.ExpiresAt.UTC().Format(time.RFC3339),
 				labelSource:    source,
+				labelForkImage: "", // Do not inherit the marker into later commits.
 			},
 		},
 		HostConfig: &container.HostConfig{
@@ -338,13 +352,26 @@ func (b *Backend) runHook(ctx context.Context, id string, progress daemon.Progre
 	return nil
 }
 
-// ensureImage pulls image unless the Host already has it. Pull errors stay in
-// the Server's logs: they may name registry or Host detail.
-func (b *Backend) ensureImage(ctx context.Context, image string, progress daemon.Progress) error {
-	_, err := b.docker.ImageInspect(ctx, image)
-	if !cerrdefs.IsNotFound(err) {
-		return err
+// ensureImage resolves an explicit image to its ID so ContainerCreate uses the image we checked.
+func (b *Backend) ensureImage(ctx context.Context, image string, progress daemon.Progress) (string, error) {
+	ins, err := b.docker.ImageInspect(ctx, image)
+	if cerrdefs.IsNotFound(err) {
+		if err := b.pullImage(ctx, image, progress); err != nil {
+			return "", err
+		}
+		ins, err = b.docker.ImageInspect(ctx, image)
 	}
+	if err != nil {
+		return "", err
+	}
+	if ins.Config != nil && ins.Config.Labels[labelForkImage] == "true" {
+		return "", protocol.NewError(protocol.ErrUnsupported, "a Fork snapshot cannot be used as an image")
+	}
+	return ins.ID, nil
+}
+
+// Pull errors stay in the Server's logs: they may name registry or Host detail.
+func (b *Backend) pullImage(ctx context.Context, image string, progress daemon.Progress) error {
 	progress(protocol.StatusCreating, "pulling "+image)
 	pullFailed := protocol.NewError(protocol.ErrImagePullFailed, "could not pull image "+image)
 	auth, err := b.registryAuth(image)
@@ -494,7 +521,7 @@ func (b *Backend) KillSandbox(ctx context.Context, owner, name string) error {
 	if c.State.Paused {
 		return sandboxBusy(name)
 	}
-	return b.destroy(ctx, name)
+	return b.destroy(ctx, name, strings.HasPrefix(c.Config.Labels[labelSource], "fork:"))
 }
 
 // ExtendSandbox writes the new Expiry to the Sandbox's data directory, where
@@ -603,7 +630,7 @@ func (b *Backend) ListServices(ctx context.Context, owner, name string) ([]proto
 
 // destroy stops and removes the Sandbox's container along with its
 // workspace and inner Docker data.
-func (b *Backend) destroy(ctx context.Context, name string) error {
+func (b *Backend) destroy(ctx context.Context, name string, fork bool) error {
 	timeout := stopTimeout
 	_, err := b.docker.ContainerStop(ctx, containerName(name), client.ContainerStopOptions{Timeout: &timeout})
 	if err != nil && !cerrdefs.IsNotFound(err) {
@@ -612,6 +639,9 @@ func (b *Backend) destroy(ctx context.Context, name string) error {
 	_, err = b.docker.ContainerRemove(ctx, containerName(name), client.ContainerRemoveOptions{Force: true})
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return err
+	}
+	if fork {
+		b.discardForkImage(ctx, name)
 	}
 	return os.RemoveAll(b.sandboxDir(name))
 }
