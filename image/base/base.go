@@ -3,5 +3,5 @@ package base
 
 import "embed"
 
-//go:embed Dockerfile daemon.json
+//go:embed Dockerfile daemon.json ghostty.terminfo
 var Context embed.FS

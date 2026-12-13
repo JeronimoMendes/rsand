@@ -112,15 +112,18 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 	if err != nil {
 		return err
 	}
-	term := tty.Term
-	if term == "" {
-		term = "xterm-256color"
-	}
 	size := client.ConsoleSize{Height: uint(tty.Size.Rows), Width: uint(tty.Size.Cols)}
 	// Docker leaves the exec's PTY open when its stream closes. Wait in the
 	// background so tmux can still process the client's keystrokes.
 	channel := "rsand-detach-" + rand.Text()
 	wait := "exec " + strings.Join(tmuxCmd("wait-for", channel), " ")
+	args := tmuxCmd("attach-session", "-t", "="+session, ";", "if-shell", "-b", wait, "detach-client")
+	cmd := append([]string{"sh", "-c", `
+if [ -z "$TERM" ] || ! infocmp -- "$TERM" >/dev/null 2>&1; then
+	export TERM=xterm-256color
+fi
+exec "$@"
+`, "sh"}, args...)
 	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User:         sandboxUser,
 		TTY:          true,
@@ -128,8 +131,8 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 		AttachStdout: true,
 		AttachStderr: true,
 		ConsoleSize:  size,
-		Env:          append([]string{"TERM=" + term}, sessionEnv...),
-		Cmd:          tmuxCmd("attach-session", "-t", "="+session, ";", "if-shell", "-b", wait, "detach-client"),
+		Env:          append([]string{"TERM=" + tty.Term}, sessionEnv...),
+		Cmd:          cmd,
 	})
 	if err != nil {
 		return err
