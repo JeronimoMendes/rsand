@@ -527,14 +527,14 @@ func (b *Backend) run(ctx context.Context, id string, opts client.ExecCreateOpti
 }
 
 func (b *Backend) ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error) {
-	return b.list(ctx, labelOwner+"="+owner)
+	return b.list(ctx, labelOwner+"="+owner, true)
 }
 
 func (b *Backend) AllSandboxes(ctx context.Context) ([]protocol.Sandbox, error) {
-	return b.list(ctx, labelOwner)
+	return b.list(ctx, labelOwner, false)
 }
 
-func (b *Backend) list(ctx context.Context, label string) ([]protocol.Sandbox, error) {
+func (b *Backend) list(ctx context.Context, label string, withSize bool) ([]protocol.Sandbox, error) {
 	list, err := b.docker.ContainerList(ctx, client.ContainerListOptions{
 		All:     true,
 		Filters: client.Filters{}.Add("label", label),
@@ -550,6 +550,9 @@ func (b *Backend) list(ctx context.Context, label string) ([]protocol.Sandbox, e
 		}
 		if err != nil {
 			return nil, err
+		}
+		if withSize {
+			s.Size, _ = directorySize(ctx, b.sandboxDir(s.Name))
 		}
 		out = append(out, s)
 	}

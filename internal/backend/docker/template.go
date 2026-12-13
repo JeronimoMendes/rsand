@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -187,11 +185,6 @@ func (b *Backend) templateSize(ctx context.Context, t savedTemplate) (int64, err
 	if err != nil {
 		return 0, err
 	}
-	out, err := exec.CommandContext(ctx, "du", "-sb", "--", t.dir).CombinedOutput()
-	if err != nil {
-		return 0, fmt.Errorf("size Template data: %w: %s", err, out)
-	}
-	bytes, _, _ := strings.Cut(string(out), "\t")
-	size, err := strconv.ParseInt(bytes, 10, 64)
+	size, err := directorySize(ctx, t.dir)
 	return img.Size + size, err
 }

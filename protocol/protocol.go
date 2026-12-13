@@ -79,6 +79,7 @@ type Sandbox struct {
 	ExpiresAt time.Time     `json:"expires_at"`
 	Resources Resources     `json:"resources"`
 	Sessions  []Session     `json:"sessions"`
+	Size      int64         `json:"size,omitempty"`
 }
 
 // Source is where a Sandbox came from; exactly one field is set.

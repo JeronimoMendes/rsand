@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -83,9 +84,13 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 				return nil
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			_, _ = fmt.Fprintln(w, "NAME\tSTATUS\tEXPIRES IN\tSESSIONS")
+			_, _ = fmt.Fprintln(w, "NAME\tSTATUS\tEXPIRES IN\tSESSIONS\tSIZE (BYTES)")
 			for _, s := range sandboxes {
-				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.Name, s.Status, untilExpiry(s), sessionSummary(s.Sessions))
+				size := "-"
+				if s.Size > 0 {
+					size = strconv.FormatInt(s.Size, 10)
+				}
+				_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", s.Name, s.Status, untilExpiry(s), sessionSummary(s.Sessions), size)
 			}
 			return w.Flush()
 		},

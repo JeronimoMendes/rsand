@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -40,8 +41,23 @@ func TestCreateListKillOnDocker(t *testing.T) {
 		t.Fatalf("create did not stream creating, booting, running:\n%s", out)
 	}
 
-	if out := rsand("list"); !regexp.MustCompile(name + `\s+running`).MatchString(out) {
-		t.Fatalf("list does not show %s running:\n%s", name, out)
+	listedSize := func() int64 {
+		t.Helper()
+		out := rsand("list")
+		row := regexp.MustCompile(`(?m)^` + name + `\s+running[^\n]*\s([0-9]+)$`).FindStringSubmatch(out)
+		if !strings.Contains(out, "SIZE (BYTES)") || row == nil {
+			t.Fatalf("list does not show %s running with its size:\n%s", name, out)
+		}
+		size, err := strconv.ParseInt(row[1], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return size
+	}
+	before := listedSize()
+	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-"+name, "truncate", "-s", "1048576", "/workspace/size-test")
+	if got := listedSize() - before; got < 1048576 {
+		t.Fatalf("list size increased by %d bytes after adding a 1 MiB workspace file", got)
 	}
 
 	c, err := client.Connect(t.Context(), transport.SSH(testhost.Host()))
