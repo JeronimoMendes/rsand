@@ -66,3 +66,13 @@ fi`, "bash", gateway)
 		run(t, peer, "curl", "--noproxy", "*", "-fsS", "--max-time", "15", "https://example.com/")
 	})
 }
+
+func attachedSandboxNetworkID(t *testing.T, name string) string {
+	t.Helper()
+	format := `{{with index .NetworkSettings.Networks "rsand-` + name + `"}}{{if .IPAddress}}{{.NetworkID}}{{end}}{{end}}`
+	id := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", format, "rsand-"+name))
+	if id == "" {
+		t.Fatalf("Sandbox %s has no address on its own Docker network", name)
+	}
+	return id
+}

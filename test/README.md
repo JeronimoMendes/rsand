@@ -30,7 +30,11 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
   to `docker`. It also creates `rsand-peer` (in `rsand` only) and
   `rsand-outsider` (outside `rsand`). Daemon logs: `ssh lima-rsand sudo journalctl -u rsand-serverd`.
   Sandboxes are containers named `rsand-<name>`; their workspace and inner
-  Docker data are under `/var/lib/rsand/sandboxes/<name>`.
+  Docker data are under `/var/lib/rsand/sandboxes/<name>`. Each has a Docker
+  bridge network of the same name. Keep Docker's bridge firewall enabled;
+  the daemon installs IPv4 and IPv6 INPUT rules at startup for its `rsb-*`
+  bridges. Sandboxes created by builds before network isolation need to be
+  recreated to get a dedicated bridge.
 - Functional tests (`test/functional`) run the daemon in-process with the
   in-memory Backend and reach it over the local-exec transport, with no SSH or
   Docker.

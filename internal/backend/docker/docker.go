@@ -271,6 +271,7 @@ func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	b.pruneNetworks(ctx, list.Items, log)
 	for _, c := range list.Items {
 		name := c.Labels[labelName]
 		b.setPhase(name, protocol.StatusBooting)
@@ -628,8 +629,7 @@ func (b *Backend) ListServices(ctx context.Context, owner, name string) ([]proto
 	return services, nil
 }
 
-// destroy stops and removes the Sandbox's container along with its
-// workspace and inner Docker data.
+// destroy removes the Sandbox's container, network and data.
 func (b *Backend) destroy(ctx context.Context, name string, fork bool) error {
 	timeout := stopTimeout
 	_, err := b.docker.ContainerStop(ctx, containerName(name), client.ContainerStopOptions{Timeout: &timeout})
@@ -643,7 +643,7 @@ func (b *Backend) destroy(ctx context.Context, name string, fork bool) error {
 	if fork {
 		b.discardForkImage(ctx, name)
 	}
-	return os.RemoveAll(b.sandboxDir(name))
+	return errors.Join(b.removeSandboxNetwork(ctx, name), os.RemoveAll(b.sandboxDir(name)))
 }
 
 func (b *Backend) inspect(ctx context.Context, owner, name string) (container.InspectResponse, error) {

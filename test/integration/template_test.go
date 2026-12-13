@@ -105,6 +105,7 @@ printf '#!/bin/sh\ncd /workspace && docker compose up -d\n' >.rsand/boot && chmo
 	if err != nil || ps.Status != protocol.StatusRunning || ps.Source.Template != "svc" || ps.Owner != testhost.Peer {
 		t.Fatalf("peer create from svc = %+v, %v", ps, err)
 	}
+	attachedSandboxNetworkID(t, "tpl-peer")
 	if got := servicesUp("tpl-peer"); !strings.Contains(got, "svc") {
 		t.Fatalf("peer's Sandbox from Template svc has no inner service up: %q", got)
 	}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"log/slog"
 	"os/exec"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 )
 
@@ -31,12 +33,46 @@ func (b *Backend) createNetwork(ctx context.Context, name string) (string, error
 	return n.ID, err
 }
 
+func (b *Backend) removeSandboxNetwork(ctx context.Context, name string) error {
+	n, err := b.docker.NetworkInspect(ctx, networkName(name), client.NetworkInspectOptions{})
+	if cerrdefs.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if n.Network.Labels[labelNetwork] != name {
+		return nil
+	}
+	return b.removeNetwork(ctx, n.Network.ID)
+}
+
 func (b *Backend) removeNetwork(ctx context.Context, id string) error {
 	_, err := b.docker.NetworkRemove(ctx, id, client.NetworkRemoveOptions{})
 	if cerrdefs.IsNotFound(err) {
 		return nil
 	}
 	return err
+}
+
+func (b *Backend) pruneNetworks(ctx context.Context, sandboxes []container.Summary, log *slog.Logger) {
+	list, err := b.docker.NetworkList(ctx, client.NetworkListOptions{Filters: client.Filters{}.Add("label", labelNetwork)})
+	if err != nil {
+		log.Warn("list Sandbox networks", "err", err)
+		return
+	}
+	live := make(map[string]bool, len(sandboxes))
+	for _, c := range sandboxes {
+		live[c.Labels[labelName]] = true
+	}
+	for _, n := range list.Items {
+		name := n.Labels[labelNetwork]
+		if !live[name] && n.Name == networkName(name) {
+			if err := b.removeNetwork(ctx, n.ID); err != nil {
+				log.Warn("remove orphaned Sandbox network", "sandbox", name, "err", err)
+			}
+		}
+	}
 }
 
 func protectHost(ctx context.Context) error {

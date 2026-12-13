@@ -112,7 +112,15 @@ func TestExpiryWithNoClientAndAcrossDaemonRestarts(t *testing.T) {
 		return testhost.Run(t, "sudo", "find", "/var/lib/rsand/sandboxes", "-mindepth", "1", "-maxdepth", "1", "-name", name)
 	}
 
+	destroyed := func(name string) func(map[string]protocol.Sandbox) bool {
+		return func(s map[string]protocol.Sandbox) bool {
+			_, exists := s[name]
+			return !exists && sandboxNetworkID(t, name) == "" && dataLeft(name) == ""
+		}
+	}
+
 	long, out := create(elsewhere, "--ttl", "100h")
+	network := attachedSandboxNetworkID(t, long)
 	if !strings.Contains(out, "TTL clamped to 72h") {
 		t.Fatalf("create --ttl 100h did not report the clamp:\n%s", out)
 	}
@@ -132,23 +140,20 @@ func TestExpiryWithNoClientAndAcrossDaemonRestarts(t *testing.T) {
 	time.Sleep(time.Until(shortExpiry.Add(2 * time.Second)))
 	testhost.Run(t, "sudo", "systemctl", "start", "rsand-serverd")
 
-	s := waitFor(short+" destroyed on start", time.Minute, func(s map[string]protocol.Sandbox) bool { _, ok := s[short]; return !ok })
+	s := waitFor(short+" destroyed on start with its network and data removed", time.Minute, destroyed(short))
 	if _, ok := s[mid]; !ok {
 		t.Fatalf("%s, not yet expired, is gone after the restart", mid)
-	}
-	if left := dataLeft(short); left != "" {
-		t.Fatalf("data left on disk after Expiry: %s", left)
 	}
 	s = waitFor(long+" started again", 2*time.Minute, func(s map[string]protocol.Sandbox) bool { return s[long].Status == protocol.StatusRunning })
 	if ttl := time.Until(s[long].ExpiresAt); ttl > 2*time.Hour || ttl < 110*time.Minute {
 		t.Fatalf("%s expires in %s after the restart, want the extended 2h", long, ttl)
 	}
 	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-"+long, "docker", "info")
-
-	waitFor(mid+" destroyed by its rescheduled timer", 3*time.Minute, func(s map[string]protocol.Sandbox) bool { _, ok := s[mid]; return !ok })
-	if left := dataLeft(mid); left != "" {
-		t.Fatalf("data left on disk after Expiry: %s", left)
+	if got := attachedSandboxNetworkID(t, long); got != network {
+		t.Fatalf("%s is on network %s after Restart, want %s", long, got, network)
 	}
+
+	waitFor(mid+" destroyed by its rescheduled timer with its network and data removed", 3*time.Minute, destroyed(mid))
 
 	if out := rsand(elsewhere, "extend", long, "--ttl", "100h"); !strings.Contains(out, "TTL clamped to 72h") {
 		t.Fatalf("extend --ttl 100h did not report the clamp:\n%s", out)

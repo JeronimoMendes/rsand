@@ -52,6 +52,7 @@ func TestForkKeepsTheEnvironmentButNotTheSession(t *testing.T) {
 	if err != nil || fork.Status != protocol.StatusRunning || fork.Source != (protocol.Source{Fork: "fork-src"}) {
 		t.Fatalf("Fork = %+v, %v, want running with source fork:fork-src", fork, err)
 	}
+	attachedSandboxNetworkID(t, "fork-dst")
 	if sessions, err := c.ListSessions(t.Context(), "fork-dst"); err != nil || len(sessions) != 0 {
 		t.Fatalf("Fork Sessions = %+v, %v, want none", sessions, err)
 	}
