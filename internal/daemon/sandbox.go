@@ -80,7 +80,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 			continue
 		}
 		if err == nil || protocol.CodeOf(err) == protocol.ErrBootFailed {
-			d.timers.schedule(protocol.Sandbox{Owner: owner, Name: spec.Name, ExpiresAt: spec.ExpiresAt}, d.expire)
+			d.timers.schedule(s, d.expire)
 		}
 		switch {
 		case err == nil:

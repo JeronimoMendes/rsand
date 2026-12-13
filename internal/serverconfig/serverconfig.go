@@ -24,7 +24,8 @@ type Credentials struct {
 }
 
 type Config struct {
-	Limits protocol.Limits
+	Limits              protocol.Limits
+	ExpiryNoticeOffsets [2]time.Duration
 	// AllowedRegistries is nil when the file allows any registry.
 	AllowedRegistries []string
 	// RegistryCredentials are keyed by registry host, as in an image reference.
@@ -34,6 +35,7 @@ type Config struct {
 type file struct {
 	DefaultTTL          *string                `yaml:"default_ttl"`
 	MaxTTL              *string                `yaml:"max_ttl"`
+	ExpiryNoticeOffsets []time.Duration        `yaml:"expiry_notice_offsets"`
 	MaxSandboxes        *int                   `yaml:"max_sandboxes"`
 	CPU                 *int                   `yaml:"cpu"`
 	Memory              *string                `yaml:"memory"`
@@ -57,6 +59,12 @@ func Load(path string) (Config, error) {
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	if offsets := f.ExpiryNoticeOffsets; offsets != nil {
+		if len(offsets) != 2 || offsets[0] <= offsets[1] || offsets[1] <= 0 {
+			return Config{}, fmt.Errorf("%s: expiry_notice_offsets must be two positive durations in descending order", path)
+		}
+		cfg.ExpiryNoticeOffsets = [2]time.Duration(offsets)
 	}
 	set(&cfg.Limits.DefaultTTL, f.DefaultTTL)
 	set(&cfg.Limits.MaxTTL, f.MaxTTL)

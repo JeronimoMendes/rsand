@@ -166,6 +166,40 @@ func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session str
 	return errors.Join(err, detachErr)
 }
 
+func (b *Backend) NotifySessions(ctx context.Context, expected protocol.Sandbox, message string) error {
+	c, err := b.inspect(ctx, expected.Owner, expected.Name)
+	if err != nil {
+		return err
+	}
+	s := b.sandbox(c)
+	if s.ID != expected.ID || !s.ExpiresAt.Equal(expected.ExpiresAt) || s.Status != protocol.StatusRunning {
+		return nil
+	}
+	sessions, err := b.sessions(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	var failures error
+	for _, session := range sessions {
+		if session.Attached == 0 {
+			continue
+		}
+		out, err := b.tmux(ctx, c.ID, "list-clients", "-t", "="+session.Name, "-F", "#{client_name}")
+		if err != nil {
+			failures = errors.Join(failures, err, errors.New(out))
+			continue
+		}
+		for line := range strings.Lines(out) {
+			if name := strings.TrimSpace(line); name != "" {
+				if out, err := b.tmux(ctx, c.ID, "display-message", "-c", name, "-d", "15000", "-N", message); err != nil {
+					failures = errors.Join(failures, err, errors.New(out))
+				}
+			}
+		}
+	}
+	return failures
+}
+
 func (b *Backend) SessionHistory(ctx context.Context, owner, sandbox, session string, w io.Writer) error {
 	id, err := b.runningSandbox(ctx, owner, sandbox)
 	if err != nil {

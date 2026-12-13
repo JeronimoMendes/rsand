@@ -58,6 +58,8 @@ type Backend interface {
 	AttachSession(ctx context.Context, owner, sandbox, session string, tty TTY) error
 	// SessionHistory writes a Session's scrollback to w.
 	SessionHistory(ctx context.Context, owner, sandbox, session string, w io.Writer) error
+	// NotifySessions displays a notice to attached clients if the Sandbox and its Expiry still match.
+	NotifySessions(ctx context.Context, sandbox protocol.Sandbox, message string) error
 }
 
 type SessionSpec struct {
@@ -98,7 +100,9 @@ type Config struct {
 	// AllowedRegistries are the registries outer images may come from; nil
 	// allows any.
 	AllowedRegistries []string
-	Logger            *slog.Logger
+	// ExpiryNoticeOffsets defaults to 30 and 5 minutes when unset.
+	ExpiryNoticeOffsets [2]time.Duration
+	Logger              *slog.Logger
 }
 
 type Daemon struct {
@@ -122,7 +126,13 @@ func New(cfg Config, backend Backend) *Daemon {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Daemon{cfg: cfg, backend: backend, log: log, creating: map[string]int{}}
+	offsets := cfg.ExpiryNoticeOffsets
+	if offsets == [2]time.Duration{} {
+		offsets = [2]time.Duration{30 * time.Minute, 5 * time.Minute}
+	}
+	d := &Daemon{cfg: cfg, backend: backend, log: log, creating: map[string]int{}}
+	d.timers.offsets, d.timers.notice = offsets, d.notice
+	return d
 }
 
 // Serve accepts connections on ln until it is closed.
