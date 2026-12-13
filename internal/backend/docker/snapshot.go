@@ -4,16 +4,30 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/JeronimoMendes/rsand/protocol"
 )
+
+const labelForkImage = "rsand.fork-image"
+
+func forkImage(name string) string { return "rsand-fork/snapshot:" + name }
+
+func (b *Backend) discardForkImage(ctx context.Context, name string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := b.docker.ImageRemove(ctx, forkImage(name), client.ImageRemoveOptions{Force: true}); err != nil && !cerrdefs.IsNotFound(err) {
+		slog.Error("remove Fork snapshot", "sandbox", name, "err", err)
+	}
+}
 
 func sandboxBusy(name string) error {
 	return protocol.NewError(protocol.ErrBusy, "Sandbox "+name+" is busy")
@@ -47,7 +61,7 @@ func (b *Backend) beginSandboxOperation(ctx context.Context, owner, name string)
 
 // snapshot captures a Sandbox into a caller-owned image reference and directory.
 // The caller publishes or cleans up those artifacts after this step returns.
-func (b *Backend) snapshot(ctx context.Context, owner, name, image, dest string) (source protocol.Source, err error) {
+func (b *Backend) snapshot(ctx context.Context, owner, name, dest string, commit client.ContainerCommitOptions) (source protocol.Source, err error) {
 	c, unlock, err := b.beginSandboxOperation(ctx, owner, name)
 	if err != nil {
 		return source, err
@@ -77,7 +91,7 @@ func (b *Backend) snapshot(ctx context.Context, owner, name, image, dest string)
 		}
 	}()
 
-	if _, err := b.docker.ContainerCommit(ctx, c.ID, client.ContainerCommitOptions{Reference: image}); err != nil {
+	if _, err := b.docker.ContainerCommit(ctx, c.ID, commit); err != nil {
 		return source, err
 	}
 	// Docker commit excludes bind mounts. Only these two mounts are copied, not the Profile.

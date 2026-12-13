@@ -49,7 +49,7 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 		d := daemon.New(daemon.Config{
 			Name:                *name,
 			Group:               *group,
-			Capabilities:        []protocol.Capability{protocol.CapServices},
+			Capabilities:        []protocol.Capability{protocol.CapServices, protocol.CapFork},
 			Limits:              cfg.Limits,
 			AllowedRegistries:   cfg.AllowedRegistries,
 			ExpiryNoticeOffsets: cfg.ExpiryNoticeOffsets,

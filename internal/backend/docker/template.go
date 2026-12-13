@@ -91,7 +91,7 @@ func (b *Backend) SaveSandbox(ctx context.Context, owner, name, template string,
 			b.discardTemplate(ctx, t)
 		}
 	}()
-	t.Source, err = b.snapshot(ctx, owner, name, t.image(), t.dir)
+	t.Source, err = b.snapshot(ctx, owner, name, t.dir, client.ContainerCommitOptions{Reference: t.image()})
 	if err != nil {
 		return protocol.Template{}, err
 	}

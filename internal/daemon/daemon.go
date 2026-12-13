@@ -85,7 +85,9 @@ type SandboxSpec struct {
 	// Image is an outer image the Server allowed, or empty for the Base Image.
 	Image string
 	// Template is a named Template, exclusive with Image.
-	Template  string
+	Template string
+	// From is a Sandbox to Fork, exclusive with Image and Template.
+	From      string
 	ExpiresAt time.Time
 	Resources protocol.Resources
 }

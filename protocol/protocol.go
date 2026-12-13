@@ -121,6 +121,8 @@ type SandboxCreateParams struct {
 	Image string `json:"image,omitempty"`
 	// Template is a Template to start from; exclusive with Image.
 	Template string `json:"template,omitempty"`
+	// From names one of the caller's Sandboxes and takes precedence over Image and Template.
+	From string `json:"from,omitempty"`
 	// CPU and Memory default to the Server's caps.
 	CPU    int    `json:"cpu,omitempty"`
 	Memory string `json:"memory,omitempty"`
