@@ -62,7 +62,11 @@ func (c *Client) Require(capability protocol.Capability) error {
 // CreateSandbox creates a Sandbox and returns once it is running, passing
 // each progress notification to progress (which may be nil).
 func (c *Client) CreateSandbox(ctx context.Context, params protocol.SandboxCreateParams, progress func(protocol.SandboxProgress)) (protocol.Sandbox, error) {
-	if params.Template != "" {
+	if params.From != "" {
+		if err := c.Require(protocol.CapFork); err != nil {
+			return protocol.Sandbox{}, err
+		}
+	} else if params.Template != "" {
 		if err := c.Require(protocol.CapTemplates); err != nil {
 			return protocol.Sandbox{}, err
 		}
