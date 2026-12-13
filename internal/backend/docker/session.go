@@ -86,15 +86,25 @@ func (b *Backend) StartSession(ctx context.Context, owner, sandbox string, spec 
 		args = append(args, "-x", strconv.Itoa(int(spec.Size.Cols)), "-y", strconv.Itoa(int(spec.Size.Rows)))
 	}
 	if len(spec.Command) > 0 {
-		args = append(append(args, "--"), spec.Command...)
+		args = append(args, "--")
+		for _, arg := range spec.Command {
+			args = append(args, escapeTmuxArg(arg))
+		}
 	}
-	if out, err := b.tmux(ctx, id, append(args, ";", "set-option", "@rsand-command", command)...); err != nil {
+	if out, err := b.tmux(ctx, id, append(args, ";", "set-option", "@rsand-command", escapeTmuxArg(command))...); err != nil {
 		if strings.Contains(out, "duplicate session") {
 			return protocol.Session{}, protocol.NewError(protocol.ErrNameTaken, "a Session named "+spec.Name+" already exists")
 		}
 		return protocol.Session{}, errors.Join(err, errors.New(out))
 	}
 	return protocol.Session{Name: spec.Name, Command: command, CreatedAt: time.Now().UTC().Truncate(time.Second)}, nil
+}
+
+func escapeTmuxArg(arg string) string {
+	if prefix, ok := strings.CutSuffix(arg, ";"); ok {
+		return prefix + `\;`
+	}
+	return arg
 }
 
 func (b *Backend) AttachSession(ctx context.Context, owner, sandbox, session string, tty daemon.TTY) error {

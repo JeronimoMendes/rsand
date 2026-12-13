@@ -89,8 +89,10 @@ func TestSessionsOutliveDetachAndTakeSeveralClients(t *testing.T) {
 		t.Fatalf("--history is missing the Session's scrollback:\n%s", history)
 	}
 
-	c := startTerminal(t, defaultKey, bin, "attach", name, "--", "bash", "-c", "echo ready-third; exec bash")
-	c.waitFor(`ready-third`)
+	c := startTerminal(t, defaultKey, bin, "attach", name, "--", "bash", "-c", `printf '%s\n' "$1"; exec bash`, "bash", "ready-third;")
+	if c.waitFor(`(?s)ready-third(;?).*?/workspace`)[1] != ";" {
+		t.Fatal("the Session lost the literal trailing semicolon")
+	}
 	c.send("echo third-$((3*3))\r")
 	c.waitFor(`third-9`)
 	c.send("\x1d")
