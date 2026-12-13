@@ -172,15 +172,16 @@ func (d *Daemon) serveConn(ctx context.Context, conn *net.UnixConn) {
 	}
 	var req protocol.Request
 	if json.Unmarshal(first, &req) == nil {
+		bridge := stream{r, conn}
 		switch req.Method {
 		case protocol.StreamDial:
-			d.dial(ctx, stream{r, conn}, req, u.Username, log)
+			d.dial(ctx, u.Username, log, bridge, req)
 			return
 		case protocol.StreamProfilePush:
-			d.profilePush(ctx, stream{r, conn}, req, u.Username, log)
+			d.profilePush(ctx, u.Username, log, bridge, req)
 			return
 		case attachstream.MethodAttach:
-			d.attach(ctx, u.Username, log, conn, r, req)
+			d.attach(ctx, u.Username, log, bridge, req)
 			return
 		}
 	}
@@ -209,6 +210,15 @@ func (d *Daemon) handler(user string, log *slog.Logger) jsonrpc.Handler {
 	}
 }
 
+func handle[P, R any](params json.RawMessage, fn func(P) (R, error)) (R, error) {
+	var p P
+	if err := decode(params, &p); err != nil {
+		var zero R
+		return zero, err
+	}
+	return fn(p)
+}
+
 func (d *Daemon) call(ctx context.Context, user, method string, params json.RawMessage) (any, error) {
 	switch method {
 	case protocol.MethodHello:
@@ -228,58 +238,43 @@ func (d *Daemon) call(ctx context.Context, user, method string, params json.RawM
 		}
 		return protocol.SandboxListResult{Sandboxes: sandboxes}, nil
 	case protocol.MethodSandboxCreate:
-		var p protocol.SandboxCreateParams
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		return d.create(ctx, user, p)
+		return handle(params, func(p protocol.SandboxCreateParams) (protocol.Sandbox, error) {
+			return d.create(ctx, user, p)
+		})
 	case protocol.MethodSandboxGet:
-		var p protocol.SandboxRef
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		return d.backend.GetSandbox(ctx, user, p.Name)
+		return handle(params, func(p protocol.SandboxRef) (protocol.Sandbox, error) {
+			return d.backend.GetSandbox(ctx, user, p.Name)
+		})
 	case protocol.MethodSandboxKill:
-		var p protocol.SandboxRef
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		if err := d.backend.KillSandbox(ctx, user, p.Name); err != nil {
-			return nil, err
-		}
-		d.timers.cancel(user, p.Name)
-		return struct{}{}, nil
+		return handle(params, func(p protocol.SandboxRef) (struct{}, error) {
+			if err := d.backend.KillSandbox(ctx, user, p.Name); err != nil {
+				return struct{}{}, err
+			}
+			d.timers.cancel(user, p.Name)
+			return struct{}{}, nil
+		})
 	case protocol.MethodSandboxExtend:
-		var p protocol.SandboxExtendParams
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		return d.extend(ctx, user, p)
+		return handle(params, func(p protocol.SandboxExtendParams) (protocol.Sandbox, error) {
+			return d.extend(ctx, user, p)
+		})
 	case protocol.MethodSandboxSave, protocol.MethodTemplateList, protocol.MethodTemplateDelete:
 		return d.templateCall(ctx, user, method, params)
 	case protocol.MethodSessionList:
-		var p protocol.SandboxRef
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		sessions, err := d.backend.ListSessions(ctx, user, p.Name)
-		if sessions == nil {
-			sessions = []protocol.Session{}
-		}
-		return protocol.SessionListResult{Sessions: sessions}, err
+		return handle(params, func(p protocol.SandboxRef) (protocol.SessionListResult, error) {
+			sessions, err := d.backend.ListSessions(ctx, user, p.Name)
+			if sessions == nil {
+				sessions = []protocol.Session{}
+			}
+			return protocol.SessionListResult{Sessions: sessions}, err
+		})
 	case protocol.MethodServiceList:
-		var p protocol.SandboxRef
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		services, err := d.listServices(ctx, user, p.Name)
-		if err != nil {
-			return nil, err
-		}
-		if services == nil {
-			services = []protocol.Service{}
-		}
-		return protocol.ServiceListResult{Services: services}, nil
+		return handle(params, func(p protocol.SandboxRef) (protocol.ServiceListResult, error) {
+			services, err := d.listServices(ctx, user, p.Name)
+			if services == nil {
+				services = []protocol.Service{}
+			}
+			return protocol.ServiceListResult{Services: services}, err
+		})
 	}
 	return nil, &protocol.Error{Code: protocol.CodeMethodNotFound, Message: "unknown method " + method}
 }

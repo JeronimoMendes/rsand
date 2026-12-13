@@ -19,7 +19,7 @@ type stream struct {
 
 // dial answers the dial request, then carries raw bytes between the bridge
 // and the Sandbox's port.
-func (d *Daemon) dial(ctx context.Context, bridge stream, req protocol.Request, user string, log *slog.Logger) {
+func (d *Daemon) dial(ctx context.Context, user string, log *slog.Logger, bridge stream, req protocol.Request) {
 	var p protocol.DialParams
 	err := decode(req.Params, &p)
 	if err == nil && p.Service != "" {

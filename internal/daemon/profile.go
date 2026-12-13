@@ -14,7 +14,7 @@ type ProfileBackend interface {
 	PushProfile(ctx context.Context, owner string, archive io.Reader) error
 }
 
-func (d *Daemon) profilePush(ctx context.Context, bridge stream, req protocol.Request, user string, log *slog.Logger) {
+func (d *Daemon) profilePush(ctx context.Context, user string, log *slog.Logger, bridge stream, req protocol.Request) {
 	resp := protocol.Response{JSONRPC: protocol.JSONRPCVersion, ID: req.ID}
 	if b, ok := d.backend.(ProfileBackend); !ok {
 		resp.Error = protocol.NewError(protocol.ErrUnsupported, "this Server doesn't support profile.push")

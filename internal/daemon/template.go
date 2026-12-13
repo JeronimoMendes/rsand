@@ -8,7 +8,7 @@ import (
 )
 
 // TemplateBackend is the optional Backend extension for shared Templates.
-// Such Backends honor SandboxSpec.Template in CreateSandbox.
+// Such Backends accept Template sources in CreateSandbox.
 type TemplateBackend interface {
 	SaveSandbox(ctx context.Context, owner, name, template string, replace bool) (protocol.Template, error)
 	ListTemplates(ctx context.Context) ([]protocol.Template, error)
@@ -37,26 +37,22 @@ func (d *Daemon) templateCall(ctx context.Context, owner, method string, params 
 	}
 	switch method {
 	case protocol.MethodSandboxSave:
-		var p protocol.SandboxSaveParams
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		if !validName.MatchString(p.Name) {
-			return nil, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "a Sandbox name is lowercase letters, digits and dashes"}
-		}
-		if err := checkTemplateName(p.Template); err != nil {
-			return nil, err
-		}
-		return b.SaveSandbox(ctx, owner, p.Name, p.Template, p.Replace)
+		return handle(params, func(p protocol.SandboxSaveParams) (protocol.Template, error) {
+			if !validName.MatchString(p.Name) {
+				return protocol.Template{}, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "a Sandbox name is lowercase letters, digits and dashes"}
+			}
+			if err := checkTemplateName(p.Template); err != nil {
+				return protocol.Template{}, err
+			}
+			return b.SaveSandbox(ctx, owner, p.Name, p.Template, p.Replace)
+		})
 	case protocol.MethodTemplateDelete:
-		var p protocol.TemplateRef
-		if err := decode(params, &p); err != nil {
-			return nil, err
-		}
-		if err := checkTemplateName(p.Name); err != nil {
-			return nil, err
-		}
-		return struct{}{}, b.DeleteTemplate(ctx, owner, p.Name)
+		return handle(params, func(p protocol.TemplateRef) (struct{}, error) {
+			if err := checkTemplateName(p.Name); err != nil {
+				return struct{}{}, err
+			}
+			return struct{}{}, b.DeleteTemplate(ctx, owner, p.Name)
+		})
 	default: // template.list
 		templates, err := b.ListTemplates(ctx)
 		if templates == nil {
