@@ -44,9 +44,12 @@ func TestBootHookRunsOnEveryStart(t *testing.T) {
 			}
 			got, err = c.GetSandbox(t.Context(), name)
 			_ = c.Close()
-			if err == nil && got.Status == want {
-				return
+			if err == nil && (got.Status == protocol.StatusRunning || got.Status == protocol.StatusBootFailed) {
+				break
 			}
+		}
+		if got.Status == want {
+			return
 		}
 		t.Fatalf("after daemon restart %s is %q, want %q", name, got.Status, want)
 	}
@@ -63,4 +66,7 @@ func TestBootHookRunsOnEveryStart(t *testing.T) {
 	if got := testhost.Run(t, "docker", "exec", "-u", "rsand", ctr, "cat", "/workspace/boot.log"); !strings.HasSuffix(got, "ok\n") {
 		t.Fatalf("boot hook did not run with inner Docker up after a Host restart: %q", got)
 	}
+
+	testhost.Run(t, "docker", "exec", "-u", "0", ctr, "sh", "-ec", "echo invalid-json >/etc/docker/daemon.json")
+	restartAndWait(protocol.StatusBootFailed)
 }

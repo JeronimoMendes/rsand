@@ -312,7 +312,7 @@ func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
 func (b *Backend) restart(ctx context.Context, name string, start bool, log *slog.Logger) error {
 	if start {
 		if _, err := b.docker.ContainerStart(ctx, containerName(name), client.ContainerStartOptions{}); err != nil {
-			b.setPhase(name, "")
+			b.setPhase(name, protocol.StatusBootFailed)
 			return err
 		}
 	}
@@ -330,7 +330,7 @@ func (b *Backend) boot(ctx context.Context, name string, progress daemon.Progres
 	if err == nil {
 		err = b.runHook(ctx, containerName(name), progress)
 	}
-	if protocol.CodeOf(err) == protocol.ErrBootFailed {
+	if err != nil {
 		b.setPhase(name, protocol.StatusBootFailed)
 	} else {
 		b.setPhase(name, "")
@@ -698,6 +698,7 @@ func (b *Backend) destroy(ctx context.Context, name string, fork bool) error {
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return err
 	}
+	b.setPhase(name, "")
 	if fork {
 		b.discardForkImage(ctx, name)
 	}
@@ -752,14 +753,14 @@ func (b *Backend) status(name string, state *container.State) protocol.SandboxSt
 	phase := b.phase[name]
 	b.mu.Unlock()
 	switch {
+	case state != nil && state.Status == container.StateRemoving:
+		return protocol.StatusDestroying
+	case state != nil && state.Paused:
+		return protocol.StatusPaused
+	case phase != "":
+		return phase
 	case state == nil || state.Status == container.StateCreated:
 		return protocol.StatusCreating
-	case state.Status == container.StateRemoving:
-		return protocol.StatusDestroying
-	case state.Paused:
-		return protocol.StatusPaused
-	case state.Running && phase != "":
-		return phase
 	case state.Running:
 		return protocol.StatusRunning
 	}
