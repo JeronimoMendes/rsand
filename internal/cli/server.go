@@ -66,7 +66,7 @@ func RsandServer(args []string, stdout, stderr io.Writer) int {
 		},
 	}
 	dialCmd.Flags().StringVar(&service, "service", "", "dial a published service")
-	root.AddCommand(dialCmd)
+	root.AddCommand(dialCmd, bridgeAttachCmd(stdout))
 	return execute(root, args, stdout, stderr)
 }
 

@@ -15,6 +15,7 @@ const (
 	MethodSandboxGet    = "sandbox.get"
 	MethodSandboxKill   = "sandbox.kill"
 	MethodSandboxExtend = "sandbox.extend"
+	MethodSessionList   = "session.list"
 	MethodServiceList   = "service.list"
 
 	MethodSandboxSave    = "sandbox.save"
@@ -173,4 +174,8 @@ type TemplateListResult struct {
 
 type TemplateRef struct {
 	Name string `json:"name"`
+}
+
+type SessionListResult struct {
+	Sessions []Session `json:"sessions"`
 }

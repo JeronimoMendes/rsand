@@ -131,6 +131,14 @@ func (c *Client) DeleteTemplate(ctx context.Context, name string) error {
 	return c.rpc.Call(ctx, protocol.MethodTemplateDelete, protocol.TemplateRef{Name: name}, nil)
 }
 
+func (c *Client) ListSessions(ctx context.Context, sandbox string) ([]protocol.Session, error) {
+	var res protocol.SessionListResult
+	if err := c.rpc.Call(ctx, protocol.MethodSessionList, protocol.SandboxRef{Name: sandbox}, &res); err != nil {
+		return nil, err
+	}
+	return res.Sessions, nil
+}
+
 func (c *Client) ListServices(ctx context.Context, sandbox string) ([]protocol.Service, error) {
 	if err := c.Require(protocol.CapServices); err != nil {
 		return nil, err

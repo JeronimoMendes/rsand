@@ -52,17 +52,19 @@ func untilExpiry(s protocol.Sandbox) time.Duration {
 	return d.Round(time.Minute)
 }
 
-func createCmd(connect connectFunc, serverConfig func() (config.Server, error), configuration func() (config.Config, error)) *cobra.Command {
+func createCmd(connect connectFunc, attach attachFunc, serverConfig func() (config.Server, error), configuration func() (config.Config, error)) *cobra.Command {
 	var params protocol.SandboxCreateParams
 	var detach bool
 	var ttl time.Duration
 	cmd := &cobra.Command{
-		Use:   "create",
-		Short: "Create a Sandbox",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if !detach {
-				return errors.New("attaching isn't supported yet: pass --detach")
+		Use:   "create [-- <cmd>...]",
+		Short: "Create a Sandbox and attach to a Session in it",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 && cmd.ArgsLenAtDash() != 0 {
+				return errors.New("put the Session's command after --, e.g. rsand create -- claude")
+			}
+			if detach && len(args) > 0 {
+				return errors.New("--detach starts no Session: drop -- <cmd>")
 			}
 			if !cmd.Flags().Changed("template") && !cmd.Flags().Changed("image") {
 				cfg, err := configuration()
@@ -93,7 +95,11 @@ func createCmd(connect connectFunc, serverConfig func() (config.Server, error), 
 			}
 			reportClamp(out, c.Hello.Limits, params.TTL)
 			_, _ = fmt.Fprintf(out, "Created %s, expires in %s.\n", s.Name, untilExpiry(s))
-			return nil
+			if detach {
+				return nil
+			}
+			_ = c.Close()
+			return attach(cmd, true, newSessionArgs(s.Name, args)...)
 		},
 	}
 	cmd.Flags().BoolVarP(&detach, "detach", "d", false, "create the Sandbox without attaching to it")
@@ -200,16 +206,16 @@ func chooseSandbox(cmd *cobra.Command, c *client.Client, args []string) (string,
 	case !isTerminal(cmd.InOrStdin()) || !isTerminal(cmd.ErrOrStderr()):
 		return "", fmt.Errorf("you have %d Sandboxes, name one: %s", len(names), strings.Join(names, ", "))
 	}
-	return pick(cmd.InOrStdin(), cmd.ErrOrStderr(), names)
+	return pick(cmd.InOrStdin(), cmd.ErrOrStderr(), "Sandbox", names)
 }
 
-func pick(in io.Reader, out io.Writer, names []string) (string, error) {
+func pick(in io.Reader, out io.Writer, what string, names []string) (string, error) {
 	for i, n := range names {
 		_, _ = fmt.Fprintf(out, "%d) %s\n", i+1, n)
 	}
 	r := bufio.NewReader(in)
 	for {
-		_, _ = fmt.Fprintf(out, "Sandbox [1-%d]: ", len(names))
+		_, _ = fmt.Fprintf(out, "%s [1-%d]: ", what, len(names))
 		line, err := r.ReadString('\n')
 		line = strings.TrimSpace(line)
 		if i, convErr := strconv.Atoi(line); convErr == nil && i >= 1 && i <= len(names) {
@@ -219,7 +225,7 @@ func pick(in io.Reader, out io.Writer, names []string) (string, error) {
 			return line, nil
 		}
 		if err != nil {
-			return "", errors.New("no Sandbox chosen")
+			return "", fmt.Errorf("no %s chosen", what)
 		}
 	}
 }
