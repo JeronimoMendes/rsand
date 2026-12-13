@@ -62,6 +62,15 @@ $ rsand kill brave-otter
 Killed brave-otter.
 ```
 
+## Agent skill
+
+Install the [rsand skill](skills/rsand/SKILL.md) so your local Agent (Claude Code, Codex, Pi…) can manage Sandboxes for you:
+
+```sh
+npx skills add JeronimoMendes/rsand
+```
+
+
 ## Configuration (optional)
 
 Add an `rsand.yaml` file at `~/.config/rsand/rsand.yaml`, at `~/.rsand.yaml`, or in your project directory. If more than one exists, the project's file wins.
