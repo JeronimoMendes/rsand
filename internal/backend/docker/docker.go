@@ -55,7 +55,7 @@ const (
 )
 
 type Config struct {
-	// DataDir holds each Sandbox's workspace and inner Docker data.
+	// DataDir holds Profiles and each Sandbox's workspace and inner Docker data.
 	DataDir string
 	// BaseImage is the image Sandboxes are created from.
 	BaseImage string
@@ -71,7 +71,8 @@ type Backend struct {
 	cfg    Config
 	docker *client.Client
 
-	mu sync.Mutex
+	profileMu sync.Mutex
+	mu        sync.Mutex
 	// phase is booting or boot_failed for Sandboxes whose last boot is in
 	// progress or failed.
 	phase map[string]protocol.SandboxStatus
@@ -88,7 +89,7 @@ func New(cfg Config) (*Backend, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{"sandboxes", "templates"} {
+	for _, dir := range []string{"sandboxes", "profiles", "templates"} {
 		if err := os.MkdirAll(filepath.Join(cfg.DataDir, dir), 0o700); err != nil {
 			return nil, err
 		}
@@ -106,6 +107,24 @@ func containerName(name string) string { return "rsand-" + name }
 
 func (b *Backend) sandboxDir(name string) string {
 	return filepath.Join(b.cfg.DataDir, "sandboxes", name)
+}
+
+func (b *Backend) prepareProfile(owner string) (string, error) {
+	if !filepath.IsLocal(owner) || filepath.Base(owner) != owner || owner == "." {
+		return "", fmt.Errorf("invalid Profile owner %q", owner)
+	}
+	dir := filepath.Join(b.cfg.DataDir, "profiles", owner)
+	b.profileMu.Lock()
+	defer b.profileMu.Unlock()
+	if err := os.Mkdir(dir, 0o700); errors.Is(err, os.ErrExist) {
+		return dir, nil
+	} else if err != nil {
+		return "", err
+	}
+	if err := os.Chown(dir, sandboxUID, sandboxUID); err != nil {
+		return "", errors.Join(err, os.Remove(dir))
+	}
+	return dir, nil
 }
 
 func (b *Backend) CreateSandbox(ctx context.Context, spec daemon.SandboxSpec, progress daemon.Progress) (protocol.Sandbox, error) {
@@ -188,13 +207,8 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 			image = id
 		}
 	}
-
-	// Keep home outside commits even before persistent Profiles are provisioned.
-	home := filepath.Join(dir, "home")
-	if err := os.Mkdir(home, 0o700); err != nil {
-		return "", err
-	}
-	if err := os.Chown(home, sandboxUID, sandboxUID); err != nil {
+	profile, err := b.prepareProfile(spec.Owner)
+	if err != nil {
 		return "", err
 	}
 
@@ -218,7 +232,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 			Mounts: []mount.Mount{
 				{Type: mount.TypeBind, Source: workspace, Target: "/workspace"},
 				{Type: mount.TypeBind, Source: dockerData, Target: "/var/lib/docker"},
-				{Type: mount.TypeBind, Source: home, Target: sandboxHome},
+				{Type: mount.TypeBind, Source: profile, Target: sandboxHome},
 				{Type: mount.TypeBind, Source: b.cfg.TmuxBinary, Target: tmuxBinPath, ReadOnly: true},
 				{Type: mount.TypeBind, Source: filepath.Join(b.cfg.DataDir, "tmux.conf"), Target: tmuxConfPath, ReadOnly: true},
 			},
