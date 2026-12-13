@@ -414,6 +414,16 @@ func (b *Backend) registryAuth(image string) (string, error) {
 // and waits until the Sandbox user can reach it. A committed image may contain
 // stale pid files and containerd task directories.
 func (b *Backend) startDocker(ctx context.Context, id string) error {
+	code, err := b.run(ctx, id, client.ExecCreateOptions{
+		User: sandboxUser,
+		Cmd:  []string{"sh", "-c", "command -v dockerd >/dev/null && docker compose version"},
+	}, io.Discard)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return protocol.NewError(protocol.ErrUnsupported, "a Sandbox image must provide dockerd and the Docker Compose plugin")
+	}
 	if err := b.configureRegistryMirror(ctx, id); err != nil {
 		return err
 	}
