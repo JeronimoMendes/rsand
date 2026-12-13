@@ -14,8 +14,9 @@ import (
 )
 
 type Client struct {
-	rpc   *jsonrpc.Client
-	Hello protocol.Hello
+	rpc       *jsonrpc.Client
+	transport transport.Transport
+	Hello     protocol.Hello
 
 	mu       sync.Mutex
 	progress func(protocol.SandboxProgress)
@@ -27,7 +28,7 @@ func Connect(ctx context.Context, t transport.Transport) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &Client{}
+	c := &Client{transport: t}
 	c.rpc = jsonrpc.NewClient(rwc, c.notify)
 	if err := c.rpc.Call(ctx, protocol.MethodHello, nil, &c.Hello); err != nil {
 		_ = c.Close()

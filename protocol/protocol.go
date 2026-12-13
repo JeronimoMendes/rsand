@@ -26,6 +26,10 @@ const (
 	// connection carries raw bytes to a port on the Sandbox's interface.
 	StreamDial = "dial"
 
+	// StreamProfilePush carries a tar archive after the request line. The
+	// Server responds once it has applied the archive or rejected the push.
+	StreamProfilePush = "profile.push"
+
 	// NotifySandboxProgress is sent by the Server while sandbox.create runs.
 	NotifySandboxProgress = "sandbox.progress"
 )

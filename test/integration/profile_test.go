@@ -5,6 +5,9 @@ package integration_test
 import (
 	"context"
 	"crypto/rand"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,61 @@ import (
 	"github.com/JeronimoMendes/rsand/internal/transport"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
+
+func TestProfilePushCopiesFilesIntoNewSandbox(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	bin := filepath.Join(t.TempDir(), "rsand")
+	if out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/rsand").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	home, project := t.TempDir(), t.TempDir()
+	base := ".profile-push-" + strings.ToLower(rand.Text())
+	skill := filepath.Join(home, base, "skills", "example")
+	if err := os.MkdirAll(skill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("pushed skill\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, base, "config"), []byte("pushed config\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	yaml := "profile:\n  push: [~/" + base + "/skills, ~/" + base + "/config]\n"
+	if err := os.WriteFile(filepath.Join(project, "rsand.yaml"), []byte(yaml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, bin, "--server", testhost.Host(), "profile", "push")
+	cmd.Dir, cmd.Env = project, append(os.Environ(), "HOME="+home)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("profile push: %v\n%s", err, out)
+	}
+
+	c, err := client.Connect(ctx, transport.SSH(testhost.Host()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.Close() }()
+	s, err := c.CreateSandbox(ctx, protocol.SandboxCreateParams{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := c.KillSandbox(ctx, s.Name); err != nil {
+			t.Error(err)
+		}
+	}()
+	container := "rsand-" + s.Name
+	defer testhost.Run(t, "docker", "exec", "-u", "1000", container, "sh", "-ec", `rm -rf "$HOME/$1"`, "sh", base)
+	got := testhost.Run(t, "docker", "exec", "-u", "1000", container, "sh", "-ec", `
+		cd "$HOME/$1"
+		cat skills/example/SKILL.md config
+		test "$(stat -c '%u:%g' skills/example/SKILL.md)" = "$(id -u):$(id -g)"
+	`, "sh", base)
+	if got != "pushed skill\npushed config\n" {
+		t.Fatalf("pushed Profile files: %q", got)
+	}
+}
 
 func TestProfileIsSharedByOneUserAndSurvivesDestroy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)

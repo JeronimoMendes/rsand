@@ -122,6 +122,9 @@ func New(cfg Config, backend Backend) *Daemon {
 	if _, ok := backend.(TemplateBackend); ok && !slices.Contains(cfg.Capabilities, protocol.CapTemplates) {
 		cfg.Capabilities = append(slices.Clone(cfg.Capabilities), protocol.CapTemplates)
 	}
+	if _, ok := backend.(ProfileBackend); ok && !slices.Contains(cfg.Capabilities, protocol.CapProfilePush) {
+		cfg.Capabilities = append(slices.Clone(cfg.Capabilities), protocol.CapProfilePush)
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
@@ -175,6 +178,9 @@ func (d *Daemon) serveConn(ctx context.Context, conn *net.UnixConn) {
 		switch req.Method {
 		case protocol.StreamDial:
 			d.dial(ctx, stream{r, conn}, req, u.Username, log)
+			return
+		case protocol.StreamProfilePush:
+			d.profilePush(ctx, stream{r, conn}, req, u.Username, log)
 			return
 		case attachstream.MethodAttach:
 			d.attach(ctx, u.Username, log, conn, r, req)
