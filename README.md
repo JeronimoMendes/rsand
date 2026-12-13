@@ -2,15 +2,25 @@
 
 rsand runs coding Agents in disposable, remote Sandboxes that you can attach to from any machine.
 
-## Setup
+You start an Agent on your server, detach, disconnect, and attach again later from somewhere else. The Agent keeps running in the meantime.
 
-On the Ubuntu or Debian Host, install the Server:
+## Features
+
+- **Sandbox**: an isolated environment on your server that is destroyed when it expires. It has its own Docker daemon, so `docker compose` works inside it.
+- **Session**: a terminal inside a Sandbox where an Agent runs. It keeps running after you detach (`Ctrl-]`), and you can attach to it from any machine.
+- **Profile**: your home directory (`~`), which persists across all your Sandboxes. Install and sign in to your Agents once, and every later Sandbox starts signed in.
+- **Template**: a saved Sandbox (installed software, workspace, built images) that new Sandboxes can start from. Templates are shared with everyone on the server.
+- **Fork**: a new Sandbox copied from a running one.
+- **Forward**: forwards a Sandbox port, or a service published by its compose file, to `localhost`.
+- **Expiry**: every Sandbox has a TTL. Use `extend` to keep it longer.
+
+## Quickstart
+
+On an Ubuntu or Debian server, install the Server:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/JeronimoMendes/rsand/main/install.sh | sudo sh -s -- server
 ```
-
-Log out of the Host and reconnect over SSH so your login picks up membership in the `rsand` group.
 
 On your local machine, install the client:
 
@@ -18,20 +28,61 @@ On your local machine, install the client:
 curl -fsSL https://raw.githubusercontent.com/JeronimoMendes/rsand/main/install.sh | sh
 ```
 
-Use your SSH Host alias to connect: `rsand list --server my-host`.
+rsand connects over SSH, so `--server` takes any alias from your `~/.ssh/config`:
 
-## Agent sandboxing on the Docker Server
-
-Bubblewrap-based tool sandboxing, including Claude Code's Bash sandbox, doesn't work inside rsand's Sysbox 0.7.2 Sandboxes. Ubuntu 24.04's AppArmor policy can block bubblewrap from writing its nested user namespace's UID map (`bwrap: setting up uid map: Permission denied`). Even past that check, Sysbox has separate limitations with nested bind remounts and mounting a fresh `/proc`. Don't relax the Host's AppArmor policy or install setuid bubblewrap: neither fixes Claude Code's sandbox.
-
-Run Agents with their bubblewrap sandbox off. For Claude Code, set [`sandbox.enabled`](https://code.claude.com/docs/en/settings-reference#sandbox-enabled) to `false` in `~/.claude/settings.json` inside the Sandbox, keeping any other settings:
-
-```json
-{
-  "sandbox": {
-    "enabled": false
-  }
-}
+```sh
+rsand create --server my-host
 ```
 
-The outer rsand Sandbox remains the isolation boundary from the Host and other Users. Turning off the inner sandbox removes an extra layer of filesystem and network restrictions: commands can access what the Agent can, including the User's persistent Profile.
+Inside your first Sandbox, install your Agent and sign in. Both go into your Profile, so you only do this once.
+
+## Example
+
+```console
+$ rsand create --server my-host -- claude
+Created brave-otter, expires in 8h0m0s.
+# ...Claude Code opens. Press Ctrl-] to detach; it keeps running.
+
+$ rsand list
+NAME         STATUS   EXPIRES IN  SESSIONS              SIZE (BYTES)
+brave-otter  running  7h58m0s     claude (0 attached)   812345678
+
+$ rsand attach                      # rejoin the claude Session
+$ rsand attach -- bash              # open a second Session next to it
+$ rsand forward 3000
+Forwarding localhost:3000 to port 3000 in brave-otter.
+
+$ rsand extend --ttl 24h            # keep it longer
+$ rsand save --name my-env          # save it as a Template
+Saved Template my-env.
+$ rsand create --template my-env -- claude
+$ rsand create --from brave-otter   # Fork it
+
+$ rsand kill brave-otter
+Killed brave-otter.
+```
+
+## Configuration (optional)
+
+Add an `rsand.yaml` file at `~/.config/rsand/rsand.yaml`, at `~/.rsand.yaml`, or in your project directory. If more than one exists, the project's file wins.
+
+```yaml
+servers:
+  my-host: { host: my-host, ttl: 8h }  # host is an ~/.ssh/config alias
+default: my-host                       # so you can omit --server
+template: my-env                       # this project's default Template
+detach_key: ctrl-]
+profile:
+  push: [~/.claude/skills, ~/.claude/CLAUDE.md]  # copied by `rsand profile push`
+```
+
+## Known limitation: Agent sandboxing
+
+Bubblewrap-based tool sandboxing, including Claude Code's Bash sandbox, doesn't work inside rsand Sandboxes. Turn it off in `~/.claude/settings.json` inside the Sandbox:
+
+```json
+{ "sandbox": { "enabled": false } }
+```
+
+The rsand Sandbox is still the isolation boundary between your Agent and the server and other users. Your Agent's commands can still read your Profile.
+
