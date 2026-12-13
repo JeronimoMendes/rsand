@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/JeronimoMendes/rsand/internal/client"
+	"github.com/JeronimoMendes/rsand/internal/registrycache"
 	"github.com/JeronimoMendes/rsand/internal/testhost"
 	"github.com/JeronimoMendes/rsand/internal/transport"
 	"github.com/JeronimoMendes/rsand/protocol"
@@ -45,9 +46,10 @@ func TestInnerDockerCacheServesSecondSandbox(t *testing.T) {
 			}
 		})
 	}
+	gateway := strings.TrimSpace(testhost.Run(t, "docker", "network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", "bridge"))
 	waitForCache := func() {
 		t.Helper()
-		testhost.Run(t, "curl", "-fsS", "--retry", "10", "--retry-all-errors", "--retry-delay", "1", "--max-time", "3", "http://127.0.0.1:15000/v2/")
+		testhost.Run(t, "curl", "-fsS", "--retry", "10", "--retry-all-errors", "--retry-delay", "1", "--max-time", "3", "http://"+gateway+":15000/v2/")
 	}
 
 	testhost.Run(t, "sudo", "systemctl", "stop", "rsand-registry")
@@ -55,11 +57,18 @@ func TestInnerDockerCacheServesSecondSandbox(t *testing.T) {
 	testhost.Run(t, "sudo", "systemctl", "start", "rsand-registry")
 	waitForCache()
 
+	if got := strings.TrimSpace(testhost.Run(t, "docker", "port", registrycache.Container, "5000/tcp")); got != gateway+":15000" {
+		t.Fatalf("cache listening on %q, want only the Docker bridge gateway", got)
+	}
+
 	first := connect(t.Context())
-	create(first, "cache-first")
-	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-cache-first", "docker", "pull", image)
+	create(first, "registry")
+	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-registry", "docker", "pull", image)
+	if got := testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-registry", "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", registrycache.Mirror+"/v2/_catalog"); got != "404" {
+		t.Fatalf("cache catalog returned HTTP %s, want 404", got)
+	}
 	testhost.Run(t, "sudo", "test", "-d", "/var/lib/rsand/registry/docker/registry/v2/repositories/library/busybox")
-	if err := first.KillSandbox(t.Context(), "cache-first"); err != nil {
+	if err := first.KillSandbox(t.Context(), "registry"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,7 +81,7 @@ func TestInnerDockerCacheServesSecondSandbox(t *testing.T) {
 		t.Fatalf("inner registry mirrors = %s", got)
 	}
 
-	cacheIP := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", "rsand-registry"))
+	cacheIP := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", registrycache.Container))
 	bridge := strings.TrimSpace(testhost.Run(t, "docker", "network", "inspect", "--format", `{{index .Options "com.docker.network.bridge.name"}}`, "rsand-cache-second"))
 	rules := [][]string{
 		{"DOCKER-USER", "-s", cacheIP, "-p", "tcp", "--dport", "443", "-j", "REJECT"},

@@ -36,6 +36,7 @@ import (
 	"github.com/moby/moby/client"
 
 	"github.com/JeronimoMendes/rsand/internal/daemon"
+	"github.com/JeronimoMendes/rsand/internal/registrycache"
 	"github.com/JeronimoMendes/rsand/internal/serverconfig"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
@@ -70,8 +71,9 @@ type Config struct {
 }
 
 type Backend struct {
-	cfg    Config
-	docker *client.Client
+	cfg          Config
+	docker       *client.Client
+	cacheGateway netip.Addr
 
 	profileMu sync.Mutex
 	mu        sync.Mutex
@@ -236,7 +238,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(networkName(spec.Name)),
 			Runtime:     b.cfg.Runtime,
-			ExtraHosts:  []string{"rsand-registry:host-gateway"},
+			ExtraHosts:  []string{registrycache.Host + ":" + b.cacheGateway.String()},
 			Mounts: []mount.Mount{
 				{Type: mount.TypeBind, Source: workspace, Target: "/workspace"},
 				{Type: mount.TypeBind, Source: dockerData, Target: "/var/lib/docker"},
@@ -264,6 +266,11 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 // Restart boots every Sandbox again, starting its container if the Host
 // rebooted. The daemon calls it on start; boots run in the background.
 func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
+	gateway, err := registrycache.Gateway(ctx)
+	if err != nil {
+		return err
+	}
+	b.cacheGateway = gateway
 	if err := protectHost(ctx); err != nil {
 		return err
 	}
@@ -460,7 +467,7 @@ func (b *Backend) configureRegistryMirror(ctx context.Context, id string) error 
 	}
 	switch {
 	case b.cfg.RegistryMirror == nil:
-		config["registry-mirrors"] = []string{"http://rsand-registry:15000"}
+		config["registry-mirrors"] = []string{registrycache.Mirror}
 	case *b.cfg.RegistryMirror == "":
 		delete(config, "registry-mirrors")
 	default:

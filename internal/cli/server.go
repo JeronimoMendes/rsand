@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/signal"
 	"os/user"
 	"strconv"
 	"syscall"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/JeronimoMendes/rsand/internal/install"
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
+	"github.com/JeronimoMendes/rsand/internal/registrycache"
 	"github.com/JeronimoMendes/rsand/internal/splice"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
@@ -40,7 +42,16 @@ func RsandServer(args []string, stdout, stderr io.Writer) int {
 		}
 		return splice.Splice(local, conn)
 	}
-	root.AddCommand(installCmd(stdout))
+	root.AddCommand(installCmd(stdout), &cobra.Command{
+		Use:    "registry-proxy",
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return registrycache.Serve(ctx)
+		},
+	})
 	var service string
 	dialCmd := &cobra.Command{
 		Use:   "dial <sandbox> <port | --service name>",

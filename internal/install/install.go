@@ -21,6 +21,7 @@ import (
 
 	"github.com/JeronimoMendes/rsand/image/base"
 	"github.com/JeronimoMendes/rsand/image/tmux"
+	"github.com/JeronimoMendes/rsand/internal/registrycache"
 	"github.com/JeronimoMendes/rsand/internal/serverconfig"
 	"github.com/JeronimoMendes/rsand/internal/version"
 )
@@ -33,8 +34,9 @@ const (
 	TmuxBinary     = "/usr/lib/rsand/tmux"
 	sysboxVersion  = "0.7.2"
 	binDir         = "/usr/local/bin"
+	serverPath     = binDir + "/rsand-server"
 	unitPath       = "/etc/systemd/system/rsand-serverd.service"
-	registryUnit   = "/etc/systemd/system/rsand-registry.service"
+	registryUnit   = "/etc/systemd/system/" + registrycache.Host + ".service"
 )
 
 var BaseImage = baseImage(version.Version)
@@ -76,10 +78,16 @@ func Run(ctx context.Context, o Options) error {
 		{"the config directory", createConfigDir},
 		{"the data directory", createDataDir},
 		{"the Base Image", installBaseImage},
-		{"the inner Docker cache", installRegistryCache},
+		{"the inner Docker cache", func(ctx context.Context, o Options) error {
+			changed, err := replaceFile(serverPath, server, 0o755)
+			if err != nil {
+				return err
+			}
+			return installRegistryCache(ctx, o, changed)
+		}},
 		{"tmux for Sessions", installTmux},
 		{"the rsand-serverd service", func(ctx context.Context, o Options) error {
-			return installService(ctx, o, server, daemon)
+			return installService(ctx, o, daemon)
 		}},
 	}
 	for _, s := range steps {
@@ -334,31 +342,40 @@ After=docker.service
 RequiresMountsFor=` + DataDir + `
 
 [Service]
-ExecStartPre=-/usr/bin/docker rm -f rsand-registry
-ExecStart=/usr/bin/docker run --rm --name rsand-registry -p 15000:5000 -v ` + DataDir + `/registry:/var/lib/registry -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io registry:2
-ExecStop=/usr/bin/docker stop rsand-registry
+ExecStartPre=-/usr/bin/docker rm -f ` + registrycache.Container + `
+ExecStart=/usr/bin/docker run --rm --name ` + registrycache.Container + ` -p %s:` + registrycache.Port + `:` + registrycache.ProxyPort + ` -v ` + DataDir + `/registry:/var/lib/registry -v ` + serverPath + `:/rsand-server:ro -e REGISTRY_HTTP_ADDR=` + registrycache.Registry + ` -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io --entrypoint /rsand-server registry:2 registry-proxy
+ExecStop=/usr/bin/docker stop ` + registrycache.Container + `
 Restart=always
 
 [Install]
 WantedBy=multi-user.target
 `
 
-func installRegistryCache(ctx context.Context, o Options) error {
+func installRegistryCache(ctx context.Context, o Options, serverChanged bool) error {
+	gateway, err := registrycache.Gateway(ctx)
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Join(DataDir, "registry"), 0o700); err != nil {
 		return err
 	}
 	if err := command(ctx, o, "docker", "pull", "registry:2").Run(); err != nil {
 		return err
 	}
-	changed, err := replaceFile(registryUnit, []byte(registryService), 0o644)
+	changed, err := replaceFile(registryUnit, fmt.Appendf(nil, registryService, gateway), 0o644)
 	if err != nil {
 		return err
 	}
 	action := "start"
-	if changed {
+	if changed && command(ctx, o, "systemctl", "is-active", "--quiet", registrycache.Host).Run() == nil {
+		if err := command(ctx, o, "systemctl", "stop", registrycache.Host).Run(); err != nil {
+			return err
+		}
+	}
+	if serverChanged {
 		action = "restart"
 	}
-	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--quiet", "rsand-registry"}, {action, "rsand-registry"}} {
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--quiet", registrycache.Host}, {action, registrycache.Host}} {
 		if err := command(ctx, o, "systemctl", args...).Run(); err != nil {
 			return err
 		}
@@ -436,10 +453,7 @@ Restart=on-failure
 WantedBy=multi-user.target
 `
 
-func installService(ctx context.Context, o Options, server, daemon []byte) error {
-	if _, err := replaceFile(filepath.Join(binDir, "rsand-server"), server, 0o755); err != nil {
-		return err
-	}
+func installService(ctx context.Context, o Options, daemon []byte) error {
 	daemonChanged, err := replaceFile(filepath.Join(binDir, "rsand-serverd"), daemon, 0o755)
 	if err != nil {
 		return err
