@@ -32,7 +32,7 @@ func tmuxCmd(args ...string) []string {
 
 // tmux runs a tmux command in a Sandbox as the Sandbox user.
 func (b *Backend) tmux(ctx context.Context, id string, args ...string) (string, error) {
-	return b.run(ctx, id, client.ExecCreateOptions{User: sandboxUser, Env: sessionEnv, Cmd: tmuxCmd(args...)})
+	return b.output(ctx, id, client.ExecCreateOptions{User: sandboxUser, Env: sessionEnv, Cmd: tmuxCmd(args...)})
 }
 
 func (b *Backend) runningSandbox(ctx context.Context, owner, name string) (string, error) {

@@ -339,41 +339,26 @@ func (b *Backend) boot(ctx context.Context, name string, progress daemon.Progres
 // runHook runs the boot hook as the Sandbox user, if it is executable, and
 // reports each line of its output as progress.
 func (b *Backend) runHook(ctx context.Context, id string, progress daemon.Progress) error {
-	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
-		User:         sandboxUser,
-		WorkingDir:   "/workspace",
-		Cmd:          []string{"sh", "-c", "[ -x " + bootHook + " ] || exit 0; exec " + bootHook},
-		AttachStdout: true,
-		AttachStderr: true,
-	})
-	if err != nil {
-		return err
-	}
-	att, err := b.docker.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
-	if err != nil {
-		return err
-	}
-	defer att.Close()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	pr, pw := io.Pipe()
+	defer func() { _ = pr.Close() }()
 	go func() {
-		_, err := stdcopy.StdCopy(pw, pw, att.Reader)
-		pw.CloseWithError(err)
+		code, err := b.run(ctx, id, client.ExecCreateOptions{
+			User:       sandboxUser,
+			WorkingDir: "/workspace",
+			Cmd:        []string{"sh", "-c", "[ -x " + bootHook + " ] || exit 0; exec " + bootHook},
+		}, pw)
+		if err == nil && code != 0 {
+			err = protocol.NewError(protocol.ErrBootFailed, fmt.Sprintf("the boot hook exited %d", code))
+		}
+		_ = pw.CloseWithError(err)
 	}()
 	lines := bufio.NewScanner(pr)
 	for lines.Scan() {
 		progress(protocol.StatusBooting, lines.Text())
 	}
-	if err := lines.Err(); err != nil {
-		return err
-	}
-	ins, err := b.docker.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
-	if err != nil {
-		return err
-	}
-	if ins.ExitCode != 0 {
-		return protocol.NewError(protocol.ErrBootFailed, fmt.Sprintf("the boot hook exited %d", ins.ExitCode))
-	}
-	return nil
+	return lines.Err()
 }
 
 // ensureImage resolves an explicit image to its ID so ContainerCreate uses the image we checked.
@@ -497,33 +482,36 @@ func (b *Backend) configureRegistryMirror(ctx context.Context, id string) error 
 // exec runs cmd in container id as user and returns its combined output,
 // failing if it exits non-zero.
 func (b *Backend) exec(ctx context.Context, id, user string, cmd ...string) (string, error) {
-	return b.run(ctx, id, client.ExecCreateOptions{User: user, Cmd: cmd})
+	return b.output(ctx, id, client.ExecCreateOptions{User: user, Cmd: cmd})
 }
 
-func (b *Backend) run(ctx context.Context, id string, opts client.ExecCreateOptions) (string, error) {
+func (b *Backend) output(ctx context.Context, id string, opts client.ExecCreateOptions) (string, error) {
+	var out bytes.Buffer
+	code, err := b.run(ctx, id, opts, &out)
+	if err == nil && code != 0 {
+		err = fmt.Errorf("%s exited %d", strings.Join(opts.Cmd, " "), code)
+	}
+	return out.String(), err
+}
+
+func (b *Backend) run(ctx context.Context, id string, opts client.ExecCreateOptions, out io.Writer) (int, error) {
 	opts.AttachStdout, opts.AttachStderr = true, true
-	cmd := opts.Cmd
 	ex, err := b.docker.ExecCreate(ctx, id, opts)
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	att, err := b.docker.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
 	if err != nil {
-		return "", err
+		return 0, err
 	}
 	defer att.Close()
-	var out bytes.Buffer
-	if _, err := stdcopy.StdCopy(&out, &out, att.Reader); err != nil {
-		return out.String(), err
+	stop := context.AfterFunc(ctx, att.Close)
+	defer stop()
+	if _, err := stdcopy.StdCopy(out, out, att.Reader); err != nil {
+		return 0, err
 	}
 	ins, err := b.docker.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
-	if err != nil {
-		return out.String(), err
-	}
-	if ins.ExitCode != 0 {
-		return out.String(), fmt.Errorf("%s exited %d", strings.Join(cmd, " "), ins.ExitCode)
-	}
-	return out.String(), nil
+	return ins.ExitCode, err
 }
 
 func (b *Backend) ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error) {
