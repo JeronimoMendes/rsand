@@ -56,9 +56,9 @@ func TestTemplates(t *testing.T) {
 		t.Fatalf("create accepted both --template and --image: err = %v\n%s", err, out)
 	}
 	must("create", "--detach", "--name", "tpl-src")
+	testhost.Run(t, "bash", "-o", "pipefail", "-c", "docker image save rsand/base:latest | docker exec -i -u rsand rsand-tpl-src docker image load")
 	sh("tpl-src", "rsand", `cd /workspace && mkdir .rsand &&
-docker pull busybox:1.37 && docker tag busybox:1.37 rsand-test/local-service &&
-printf 'services:\n  svc:\n    image: rsand-test/local-service\n    pull_policy: never\n    command: sleep infinity\n' >compose.yaml &&
+printf 'services:\n  svc:\n    image: rsand/base:latest\n    pull_policy: never\n    command: sleep infinity\n' >compose.yaml &&
 printf '#!/bin/sh\ncd /workspace && docker compose up -d\n' >.rsand/boot && chmod +x .rsand/boot && .rsand/boot`)
 	sh("tpl-src", "0", "touch /opt/installed")
 	sh("tpl-src", "rsand", `touch "$HOME/template-private"`)
