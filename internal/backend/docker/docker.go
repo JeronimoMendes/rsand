@@ -5,34 +5,21 @@
 package docker
 
 import (
-	"bufio"
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"maps"
-	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
-	"github.com/distribution/reference"
 	"github.com/docker/go-units"
-	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
-	"github.com/moby/moby/api/types/registry"
 	"github.com/moby/moby/client"
 
 	"github.com/JeronimoMendes/rsand/internal/daemon"
@@ -51,8 +38,6 @@ const (
 	sandboxUID  = 1000
 	sandboxHome = "/home/rsand"
 	stopTimeout = 60
-	bootTimeout = 90 * time.Second
-	bootHook    = "/workspace/.rsand/boot"
 )
 
 type Config struct {
@@ -318,209 +303,6 @@ func (b *Backend) restart(ctx context.Context, name string, start bool, log *slo
 	})
 }
 
-// boot runs on every start of a Sandbox: it starts the inner dockerd, then
-// the boot hook. A failing hook leaves the Sandbox boot_failed but alive.
-func (b *Backend) boot(ctx context.Context, name string, progress daemon.Progress) error {
-	b.setPhase(name, protocol.StatusBooting)
-	progress(protocol.StatusBooting, "starting Docker")
-	id := resourceName(name)
-	err := b.startDocker(ctx, id)
-	if err == nil {
-		err = b.runHook(ctx, id, progress)
-	}
-	if err != nil {
-		b.setPhase(name, protocol.StatusBootFailed)
-	} else {
-		b.setPhase(name, "")
-	}
-	return err
-}
-
-// runHook runs the boot hook as the Sandbox user, if it is executable, and
-// reports each line of its output as progress.
-func (b *Backend) runHook(ctx context.Context, id string, progress daemon.Progress) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	pr, pw := io.Pipe()
-	defer func() { _ = pr.Close() }()
-	go func() {
-		code, err := b.run(ctx, id, client.ExecCreateOptions{
-			User:       sandboxUser,
-			WorkingDir: "/workspace",
-			Cmd:        []string{"sh", "-c", "[ -x " + bootHook + " ] || exit 0; exec " + bootHook},
-		}, pw)
-		if err == nil && code != 0 {
-			err = protocol.NewError(protocol.ErrBootFailed, fmt.Sprintf("the boot hook exited %d", code))
-		}
-		_ = pw.CloseWithError(err)
-	}()
-	lines := bufio.NewScanner(pr)
-	for lines.Scan() {
-		progress(protocol.StatusBooting, lines.Text())
-	}
-	return lines.Err()
-}
-
-// ensureImage resolves an explicit image to its ID so ContainerCreate uses the image we checked.
-func (b *Backend) ensureImage(ctx context.Context, image string, progress daemon.Progress) (string, error) {
-	ins, err := b.docker.ImageInspect(ctx, image)
-	if cerrdefs.IsNotFound(err) {
-		if err := b.pullImage(ctx, image, progress); err != nil {
-			return "", err
-		}
-		ins, err = b.docker.ImageInspect(ctx, image)
-	}
-	if err != nil {
-		return "", err
-	}
-	if ins.Config != nil && ins.Config.Labels[labelForkImage] == "true" {
-		return "", protocol.NewError(protocol.ErrUnsupported, "a Fork's image cannot be selected with --image")
-	}
-	return ins.ID, nil
-}
-
-// Pull errors stay in the Server's logs: they may name registry or Host detail.
-func (b *Backend) pullImage(ctx context.Context, image string, progress daemon.Progress) error {
-	progress(protocol.StatusCreating, "pulling "+image)
-	pullFailed := protocol.NewError(protocol.ErrImagePullFailed, "could not pull image "+image)
-	auth, err := b.registryAuth(image)
-	if err != nil {
-		return errors.Join(pullFailed, err)
-	}
-	pull, err := b.docker.ImagePull(ctx, image, client.ImagePullOptions{RegistryAuth: auth})
-	if err == nil {
-		err = pull.Wait(ctx)
-	}
-	if err != nil {
-		return errors.Join(pullFailed, err)
-	}
-	return nil
-}
-
-func (b *Backend) registryAuth(image string) (string, error) {
-	ref, err := reference.ParseNormalizedNamed(image)
-	if err != nil {
-		return "", err
-	}
-	domain := reference.Domain(ref)
-	cred, ok := b.cfg.RegistryCredentials[domain]
-	if !ok {
-		return "", nil
-	}
-	buf, err := json.Marshal(registry.AuthConfig{Username: cred.Username, Password: cred.Password, ServerAddress: domain})
-	return base64.URLEncoding.EncodeToString(buf), err
-}
-
-// startDocker starts the Sandbox's inner dockerd, unless it is already up,
-// and waits until the Sandbox user can reach it. A committed image may contain
-// stale pid files and containerd task directories.
-func (b *Backend) startDocker(ctx context.Context, id string) error {
-	code, err := b.run(ctx, id, client.ExecCreateOptions{
-		User: sandboxUser,
-		Cmd:  []string{"sh", "-c", "command -v dockerd >/dev/null && docker compose version"},
-	}, io.Discard)
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return protocol.NewError(protocol.ErrUnsupported, "a Sandbox image must provide dockerd and the Docker Compose plugin")
-	}
-	if err := b.configureRegistryMirror(ctx, id); err != nil {
-		return err
-	}
-	if _, err := b.exec(ctx, id, sandboxUser, "docker", "info"); err == nil {
-		_, err = b.exec(ctx, id, "0", "sh", "-c", "kill -HUP $(cat /var/run/docker.pid)")
-		return err
-	}
-	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
-		User: "0",
-		Cmd: []string{"sh", "-c", "rm -rf /var/run/docker && rm -f /var/run/docker.pid /var/run/docker.sock && " +
-			"exec dockerd >/var/log/dockerd.log 2>&1"},
-	})
-	if err != nil {
-		return err
-	}
-	if _, err := b.docker.ExecStart(ctx, ex.ID, client.ExecStartOptions{Detach: true}); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, bootTimeout)
-	defer cancel()
-	for {
-		out, err := b.exec(ctx, id, sandboxUser, "docker", "info")
-		if err == nil {
-			return nil
-		}
-		select {
-		case <-ctx.Done():
-			log, _ := b.exec(context.WithoutCancel(ctx), id, "0", "tail", "-n", "20", "/var/log/dockerd.log")
-			return fmt.Errorf("inner dockerd did not start: %w\n%s\n%s", err, out, log)
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-}
-
-func (b *Backend) configureRegistryMirror(ctx context.Context, id string) error {
-	raw, err := b.exec(ctx, id, "0", "sh", "-c", "mkdir -p /etc/docker; [ ! -f /etc/docker/daemon.json ] || cat /etc/docker/daemon.json")
-	if err != nil {
-		return err
-	}
-	config := map[string]any{}
-	if strings.TrimSpace(raw) != "" {
-		if err := json.Unmarshal([]byte(raw), &config); err != nil {
-			return fmt.Errorf("inner daemon.json: %w", err)
-		}
-		if config == nil {
-			config = map[string]any{}
-		}
-	}
-	if b.cfg.RegistryMirror == "" {
-		delete(config, "registry-mirrors")
-	} else {
-		config["registry-mirrors"] = []string{b.cfg.RegistryMirror}
-	}
-	data, err := json.Marshal(config)
-	if err != nil {
-		return err
-	}
-	_, err = b.exec(ctx, id, "0", "sh", "-c", `printf '%s\n' "$1" >/etc/docker/daemon.json`, "sh", string(data))
-	return err
-}
-
-// exec runs cmd in container id as user and returns its combined output,
-// failing if it exits non-zero.
-func (b *Backend) exec(ctx context.Context, id, user string, cmd ...string) (string, error) {
-	return b.output(ctx, id, client.ExecCreateOptions{User: user, Cmd: cmd})
-}
-
-func (b *Backend) output(ctx context.Context, id string, opts client.ExecCreateOptions) (string, error) {
-	var out bytes.Buffer
-	code, err := b.run(ctx, id, opts, &out)
-	if err == nil && code != 0 {
-		err = fmt.Errorf("%s exited %d", strings.Join(opts.Cmd, " "), code)
-	}
-	return out.String(), err
-}
-
-func (b *Backend) run(ctx context.Context, id string, opts client.ExecCreateOptions, out io.Writer) (int, error) {
-	opts.AttachStdout, opts.AttachStderr = true, true
-	ex, err := b.docker.ExecCreate(ctx, id, opts)
-	if err != nil {
-		return 0, err
-	}
-	att, err := b.docker.ExecAttach(ctx, ex.ID, client.ExecAttachOptions{})
-	if err != nil {
-		return 0, err
-	}
-	defer att.Close()
-	stop := context.AfterFunc(ctx, att.Close)
-	defer stop()
-	if _, err := stdcopy.StdCopy(out, out, att.Reader); err != nil {
-		return 0, err
-	}
-	ins, err := b.docker.ExecInspect(ctx, ex.ID, client.ExecInspectOptions{})
-	return ins.ExitCode, err
-}
-
 func (b *Backend) ListSandboxes(ctx context.Context, owner string) ([]protocol.Sandbox, error) {
 	return b.list(ctx, labelOwner+"="+owner, true)
 }
@@ -607,89 +389,6 @@ func (b *Backend) expiry(name, label string) time.Time {
 
 func (b *Backend) expiresAtFile(name string) string {
 	return filepath.Join(b.sandboxDir(name), "expires_at")
-}
-
-func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int) (net.Conn, error) {
-	c, err := b.inspect(ctx, owner, name)
-	if err != nil {
-		return nil, err
-	}
-	if b.status(name, c.State) == protocol.StatusPaused {
-		return nil, sandboxBusy(name)
-	}
-	var addr netip.Addr
-	if c.NetworkSettings != nil {
-		networks := c.NetworkSettings.Networks
-		if n := networks[resourceName(name)]; n != nil {
-			addr = n.IPAddress
-		} else {
-			for _, n := range networks {
-				if n != nil && n.IPAddress.IsValid() {
-					addr = n.IPAddress
-					break
-				}
-			}
-		}
-	}
-	if !addr.IsValid() {
-		return nil, protocol.NewError(protocol.ErrBusy, name+" isn't running")
-	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(addr, uint16(port)).String())
-	if err != nil {
-		return nil, protocol.NewError(protocol.ErrNotFound, fmt.Sprintf("nothing is listening on port %d in %s", port, name))
-	}
-	return conn, nil
-}
-
-// ListServices names each inner container by its compose service, or else
-// its container name.
-func (b *Backend) ListServices(ctx context.Context, owner, name string) ([]protocol.Service, error) {
-	sandbox, err := b.inspect(ctx, owner, name)
-	if err != nil {
-		return nil, err
-	}
-	if b.status(name, sandbox.State) == protocol.StatusPaused {
-		return nil, sandboxBusy(name)
-	}
-	out, err := b.exec(ctx, sandbox.ID, sandboxUser, "sh", "-c", `ids=$(docker ps -q) && { [ -z "$ids" ] || docker container inspect $ids; }`)
-	if err != nil {
-		return nil, protocol.NewError(protocol.ErrBusy, "can't reach Docker in "+name)
-	}
-	var containers []struct {
-		Name   string
-		Config struct {
-			Labels map[string]string
-		}
-		NetworkSettings struct {
-			Ports map[string][]struct{ HostPort string }
-		}
-	}
-	if strings.TrimSpace(out) != "" {
-		if err := json.Unmarshal([]byte(out), &containers); err != nil {
-			return nil, err
-		}
-	}
-	ports := map[string][]int{}
-	for _, c := range containers {
-		svc := cmp.Or(c.Config.Labels["com.docker.compose.service"], strings.TrimPrefix(c.Name, "/"))
-		for port, bindings := range c.NetworkSettings.Ports {
-			if !strings.HasSuffix(port, "/tcp") {
-				continue
-			}
-			for _, bind := range bindings {
-				if p, err := strconv.Atoi(bind.HostPort); err == nil && p > 0 && p <= 65535 && !slices.Contains(ports[svc], p) {
-					ports[svc] = append(ports[svc], p)
-				}
-			}
-		}
-	}
-	var services []protocol.Service
-	for _, svc := range slices.Sorted(maps.Keys(ports)) {
-		slices.Sort(ports[svc])
-		services = append(services, protocol.Service{Name: svc, Ports: ports[svc]})
-	}
-	return services, nil
 }
 
 // destroy removes the Sandbox's container, network and data.
