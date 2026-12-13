@@ -23,6 +23,8 @@ type Transport interface {
 	// The returned stream supports CloseWrite; Close reports why the Server
 	// ended the stream, if it failed.
 	Dial(ctx context.Context, target protocol.DialParams) (io.ReadWriteCloser, error)
+	// ProfilePush sends a tar archive and waits for the Server's result.
+	ProfilePush(ctx context.Context, archive io.Reader) error
 	// Attach returns the command that carries an attach stream with args.
 	// With tty, the stream is a terminal and the command expects one.
 	Attach(ctx context.Context, tty bool, args ...string) *exec.Cmd
@@ -99,6 +101,16 @@ func (c command) Dial(ctx context.Context, target protocol.DialParams) (io.ReadW
 	}
 	p.stderr = &stderr
 	return p, nil
+}
+
+func (c command) ProfilePush(ctx context.Context, archive io.Reader) error {
+	cmd := c.cmd(ctx, "profile-push")
+	cmd.Stdin = archive
+	out, err := cmd.CombinedOutput()
+	if err != nil && len(out) > 0 {
+		return fmt.Errorf("%s", strings.TrimSpace(string(out)))
+	}
+	return err
 }
 
 func (c command) start(ctx context.Context, stderr io.Writer, args ...string) (*process, error) {
