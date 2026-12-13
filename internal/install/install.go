@@ -88,6 +88,12 @@ func Run(ctx context.Context, o Options) error {
 			return fmt.Errorf("%s: %w", s.name, err)
 		}
 	}
+	if user := os.Getenv("SUDO_USER"); user != "" && user != "root" {
+		if err := command(ctx, o, "usermod", "-aG", Group, "--", user).Run(); err != nil {
+			return fmt.Errorf("add %s to the %s group: %w", user, Group, err)
+		}
+		_, _ = fmt.Fprintf(o.Out, "%s is in the %s group. Log out and back in to use rsand.\n", user, Group)
+	}
 	_, _ = fmt.Fprintf(o.Out, "rsand Server installed. Add Users with: usermod -aG %s <user>\n", Group)
 	return nil
 }

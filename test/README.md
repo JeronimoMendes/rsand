@@ -20,16 +20,18 @@ mise run vm:down           # stop it; `mise run vm:rm` deletes it
   through a lock at `$TMPDIR/rsand-integration.lock`.
 - `RSAND_TEST_HOST` points the tests at another SSH alias (default `lima-rsand`).
 - `vm:up` and integration tests deploy this tree's Server (`test/host/deploy.sh`,
-  also `mise run host:deploy`) via `rsand-server install`. It installs Docker
-  and Sysbox as needed, builds the Base Image locally for development builds,
+  also `mise run host:deploy`) via the one-line `install.sh server` installer,
+  pointed at a locally packaged release archive. It installs Docker and Sysbox
+  as needed, builds the Base Image locally for development builds,
   and enables `rsand-serverd`. Release binaries pull the version-matching Base
   Image from GHCR instead. A non-interactive install uses full copies if the data
   filesystem lacks reflinks; use `--xfs-size` on a fresh Host to select XFS.
   Install leaves `/etc/rsand/server.yaml` unset (all defaults); if you create
   it, make it root-owned with mode `0600`.
-- Deploy adds the SSH login to `rsand` and, for Host-side assertions only,
-  to `docker`. It also creates `rsand-peer` (in `rsand` only) and
-  `rsand-outsider` (outside `rsand`). Daemon logs: `ssh lima-rsand sudo journalctl -u rsand-serverd`.
+- The installer adds the SSH login to `rsand`. Deploy adds that login to
+  `docker` for Host-side assertions only. It also creates `rsand-peer`
+  (in `rsand` only) and `rsand-outsider` (outside `rsand`).
+  Daemon logs: `ssh lima-rsand sudo journalctl -u rsand-serverd`.
   Sandboxes are containers named `rsand-<name>`; their workspace and inner
   Docker data are under `/var/lib/rsand/sandboxes/<name>`. Each has a Docker
   bridge network of the same name. Keep Docker's bridge firewall enabled;

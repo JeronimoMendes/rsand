@@ -17,19 +17,22 @@ out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 (cd "$root" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o "$out/" ./cmd/rsand-server ./cmd/rsand-serverd)
 
+archive="rsand-server_linux_$arch.tar.gz"
+tar --format=ustar -czf "$out/$archive" -C "$out" rsand-server rsand-serverd
 remote="$(ssh "$host" mktemp -d)"
 trap 'rm -rf "$out"; ssh "$host" rm -rf "$remote"' EXIT
-scp -q "$out/rsand-server" "$out/rsand-serverd" "$host:$remote/"
-ssh "$host" sudo bash -s "$remote" "$outsider" "$peer" <<'EOF'
+scp -q "$root/install.sh" "$out/$archive" "$host:$remote/"
+ssh "$host" bash -s "$remote" "$archive" "$outsider" "$peer" <<'EOF'
 set -euo pipefail
-remote="$1" outsider="$2" peer="$3"
-if ! "$remote/rsand-server" install >"$remote/install.log" 2>&1; then
-  cat "$remote/install.log" >&2
+cd "$1"
+sha256sum "$2" >checksums.txt
+if ! (curl -fsSL "file://$PWD/install.sh" | sudo RSAND_RELEASE_BASE_URL="file://$PWD" sh -s -- server) >install.log 2>&1; then
+  cat install.log >&2
   exit 1
 fi
-usermod -aG rsand,docker "$SUDO_USER"
-id "$outsider" >/dev/null 2>&1 || useradd --system --no-create-home "$outsider"
-id "$peer" >/dev/null 2>&1 || useradd --system --no-create-home -G rsand "$peer"
+sudo usermod -aG docker "$(id -un)"
+id "$3" >/dev/null 2>&1 || sudo useradd --system --no-create-home "$3"
+id "$4" >/dev/null 2>&1 || sudo useradd --system --no-create-home -G rsand "$4"
 EOF
 if ! ssh "$host" 'id -nG | grep -qw rsand && id -nG | grep -qw docker'; then
   # Reconnect so a pre-existing multiplexed login sees the new groups.
