@@ -136,11 +136,17 @@ func TestExpiryWithNoClientAndAcrossDaemonRestarts(t *testing.T) {
 
 	t.Cleanup(func() { _ = exec.Command("ssh", testhost.Host(), "sudo systemctl start rsand-serverd").Run() })
 	testhost.Run(t, "sudo", "systemctl", "stop", "rsand-serverd")
-	testhost.Run(t, "docker", "stop", "rsand-"+long)
+	shortID := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", "{{.Id}}", "rsand-"+short))
+	testhost.Run(t, "docker", "stop", "rsand-"+long, "rsand-"+short)
 	time.Sleep(time.Until(shortExpiry.Add(2 * time.Second)))
+	since := strings.TrimSpace(testhost.Run(t, "date", "+%s.%N"))
 	testhost.Run(t, "sudo", "systemctl", "start", "rsand-serverd")
 
 	s := waitFor(short+" destroyed on start with its network and data removed", time.Minute, destroyed(short))
+	until := strings.TrimSpace(testhost.Run(t, "date", "+%s.%N"))
+	if got := testhost.Run(t, "docker", "events", "--since", since, "--until", until, "--filter", "container="+shortID, "--filter", "event=start"); got != "" {
+		t.Fatalf("expired Sandbox was started before being destroyed:\n%s", got)
+	}
 	if _, ok := s[mid]; !ok {
 		t.Fatalf("%s, not yet expired, is gone after the restart", mid)
 	}

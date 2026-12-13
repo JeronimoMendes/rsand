@@ -263,8 +263,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 	return res.ID, nil
 }
 
-// Restart boots every Sandbox again, starting its container if the Host
-// rebooted. The daemon calls it on start; boots run in the background.
+// Restart destroys expired Sandboxes, then boots the rest in the background.
 func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
 	gateway, err := registrycache.Gateway(ctx)
 	if err != nil {
@@ -282,8 +281,22 @@ func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	b.pruneNetworks(ctx, list.Items, log)
+	live := list.Items[:0]
 	for _, c := range list.Items {
 		name := c.Labels[labelName]
+		if b.expiry(name, c.Labels[labelExpiresAt]).After(time.Now()) {
+			live = append(live, c)
+			continue
+		}
+		if err := b.destroy(ctx, name, strings.HasPrefix(c.Labels[labelSource], "fork:")); err != nil {
+			log.Error("expire Sandbox before boot", "sandbox", name, "err", err)
+		}
+	}
+	for _, c := range live {
+		name := c.Labels[labelName]
+		if !b.expiry(name, c.Labels[labelExpiresAt]).After(time.Now()) {
+			continue // Restore schedules immediate destruction.
+		}
 		b.setPhase(name, protocol.StatusBooting)
 		go func() {
 			if err := b.restart(ctx, name, c.State != container.StateRunning, log); err != nil {
@@ -586,6 +599,14 @@ func (b *Backend) ExtendSandbox(ctx context.Context, owner, name string, expires
 	return b.GetSandbox(ctx, owner, name)
 }
 
+func (b *Backend) expiry(name, label string) time.Time {
+	if extended, err := os.ReadFile(b.expiresAtFile(name)); err == nil {
+		label = string(extended)
+	}
+	at, _ := time.Parse(time.RFC3339, label)
+	return at
+}
+
 func (b *Backend) expiresAtFile(name string) string {
 	return filepath.Join(b.sandboxDir(name), "expires_at")
 }
@@ -725,11 +746,7 @@ func (b *Backend) sandbox(c container.InspectResponse) protocol.Sandbox {
 		Sessions: []protocol.Session{},
 	}
 	s.CreatedAt, _ = time.Parse(time.RFC3339Nano, c.Created)
-	expiresAt := labels[labelExpiresAt]
-	if extended, err := os.ReadFile(b.expiresAtFile(name)); err == nil {
-		expiresAt = string(extended)
-	}
-	s.ExpiresAt, _ = time.Parse(time.RFC3339, expiresAt)
+	s.ExpiresAt = b.expiry(name, labels[labelExpiresAt])
 	if kind, ref, ok := strings.Cut(labels[labelSource], ":"); ok {
 		switch kind {
 		case "image":
