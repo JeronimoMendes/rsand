@@ -155,7 +155,6 @@ type ServiceListResult struct {
 	Services []Service `json:"services"`
 }
 
-// SandboxRef names one of the caller's Sandboxes.
 type SandboxRef struct {
 	Name string `json:"name"`
 }

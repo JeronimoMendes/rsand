@@ -57,15 +57,12 @@ const (
 
 type Config struct {
 	// DataDir holds Profiles and each Sandbox's workspace and inner Docker data.
-	DataDir string
-	// BaseImage is the image Sandboxes are created from.
+	DataDir   string
 	BaseImage string
-	// Runtime is the OCI runtime Sandboxes run under.
-	Runtime string
+	Runtime   string
 	// RegistryCredentials authenticate pulls of private outer images.
 	RegistryCredentials map[string]serverconfig.Credentials
-	// RegistryMirror is nil for the Host cache, empty to disable mirrors, or an external URL.
-	RegistryMirror *string
+	RegistryMirror      string
 	// TmuxBinary is a static tmux, mounted into Sandboxes to run Sessions.
 	TmuxBinary string
 }
@@ -465,13 +462,10 @@ func (b *Backend) configureRegistryMirror(ctx context.Context, id string) error 
 			config = map[string]any{}
 		}
 	}
-	switch {
-	case b.cfg.RegistryMirror == nil:
-		config["registry-mirrors"] = []string{registrycache.Mirror}
-	case *b.cfg.RegistryMirror == "":
+	if b.cfg.RegistryMirror == "" {
 		delete(config, "registry-mirrors")
-	default:
-		config["registry-mirrors"] = []string{*b.cfg.RegistryMirror}
+	} else {
+		config["registry-mirrors"] = []string{b.cfg.RegistryMirror}
 	}
 	data, err := json.Marshal(config)
 	if err != nil {

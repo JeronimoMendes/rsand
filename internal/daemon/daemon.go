@@ -37,7 +37,6 @@ type Backend interface {
 	// KillSandbox destroys the Sandbox along with its workspace and inner
 	// Docker data.
 	KillSandbox(ctx context.Context, owner, name string) error
-	// ExtendSandbox sets the Sandbox's Expiry.
 	ExtendSandbox(ctx context.Context, owner, name string, expiresAt time.Time) (protocol.Sandbox, error)
 	// AllSandboxes lists every User's Sandboxes, for rebuilding state on start.
 	AllSandboxes(ctx context.Context) ([]protocol.Sandbox, error)

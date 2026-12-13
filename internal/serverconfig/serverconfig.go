@@ -13,6 +13,7 @@ import (
 	"github.com/docker/go-units"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/JeronimoMendes/rsand/internal/registrycache"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
@@ -30,8 +31,7 @@ type Config struct {
 	AllowedRegistries []string
 	// RegistryCredentials are keyed by registry host, as in an image reference.
 	RegistryCredentials map[string]Credentials
-	// RegistryMirror is nil for the Host cache, empty to disable mirrors, or an external URL.
-	RegistryMirror *string
+	RegistryMirror      string
 }
 
 type file struct {
@@ -49,7 +49,10 @@ type file struct {
 // Load reads path, filling in defaults for whatever it leaves out. A missing
 // file means all defaults.
 func Load(path string) (Config, error) {
-	cfg := Config{Limits: protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"}}
+	cfg := Config{
+		Limits:         protocol.Limits{DefaultTTL: "8h", MaxTTL: "72h", CPU: 4, Memory: "8g"},
+		RegistryMirror: registrycache.Mirror,
+	}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return cfg, nil
@@ -76,7 +79,7 @@ func Load(path string) (Config, error) {
 	cfg.Limits.MaxSandboxes = f.MaxSandboxes
 	cfg.AllowedRegistries = f.AllowedRegistries
 	cfg.RegistryCredentials = f.RegistryCredentials
-	cfg.RegistryMirror = f.RegistryMirror
+	set(&cfg.RegistryMirror, f.RegistryMirror)
 	if err := cfg.validate(); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
