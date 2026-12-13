@@ -62,6 +62,11 @@ func (c *Client) Require(capability protocol.Capability) error {
 // CreateSandbox creates a Sandbox and returns once it is running, passing
 // each progress notification to progress (which may be nil).
 func (c *Client) CreateSandbox(ctx context.Context, params protocol.SandboxCreateParams, progress func(protocol.SandboxProgress)) (protocol.Sandbox, error) {
+	if params.Template != "" {
+		if err := c.Require(protocol.CapTemplates); err != nil {
+			return protocol.Sandbox{}, err
+		}
+	}
 	c.mu.Lock()
 	c.progress = progress
 	c.mu.Unlock()
@@ -97,6 +102,33 @@ func (c *Client) ExtendSandbox(ctx context.Context, params protocol.SandboxExten
 
 func (c *Client) KillSandbox(ctx context.Context, name string) error {
 	return c.rpc.Call(ctx, protocol.MethodSandboxKill, protocol.SandboxRef{Name: name}, nil)
+}
+
+func (c *Client) SaveSandbox(ctx context.Context, name, template string, replace bool) (protocol.Template, error) {
+	var t protocol.Template
+	if err := c.Require(protocol.CapTemplates); err != nil {
+		return t, err
+	}
+	err := c.rpc.Call(ctx, protocol.MethodSandboxSave, protocol.SandboxSaveParams{Name: name, Template: template, Replace: replace}, &t)
+	return t, err
+}
+
+func (c *Client) ListTemplates(ctx context.Context) ([]protocol.Template, error) {
+	if err := c.Require(protocol.CapTemplates); err != nil {
+		return nil, err
+	}
+	var res protocol.TemplateListResult
+	if err := c.rpc.Call(ctx, protocol.MethodTemplateList, nil, &res); err != nil {
+		return nil, err
+	}
+	return res.Templates, nil
+}
+
+func (c *Client) DeleteTemplate(ctx context.Context, name string) error {
+	if err := c.Require(protocol.CapTemplates); err != nil {
+		return err
+	}
+	return c.rpc.Call(ctx, protocol.MethodTemplateDelete, protocol.TemplateRef{Name: name}, nil)
 }
 
 func (c *Client) ListSessions(ctx context.Context, sandbox string) ([]protocol.Session, error) {

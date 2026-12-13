@@ -40,8 +40,20 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 	if err != nil {
 		return protocol.Sandbox{}, err
 	}
-	if err := d.checkImage(p.Image); err != nil {
-		return protocol.Sandbox{}, err
+	switch {
+	case p.Template != "" && p.Image != "":
+		return protocol.Sandbox{}, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "template and image are mutually exclusive"}
+	case p.Template != "":
+		if _, err := d.templates(); err != nil {
+			return protocol.Sandbox{}, err
+		}
+		if err := checkTemplateName(p.Template); err != nil {
+			return protocol.Sandbox{}, err
+		}
+	default:
+		if err := d.checkImage(p.Image); err != nil {
+			return protocol.Sandbox{}, err
+		}
 	}
 	release, err := d.reserve(ctx, owner)
 	if err != nil {
@@ -52,6 +64,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 		Owner:     owner,
 		Name:      p.Name,
 		Image:     p.Image,
+		Template:  p.Template,
 		ExpiresAt: expiresAt,
 		Resources: resources,
 	}
