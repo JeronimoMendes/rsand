@@ -34,6 +34,7 @@ const (
 	sysboxVersion  = "0.7.2"
 	binDir         = "/usr/local/bin"
 	unitPath       = "/etc/systemd/system/rsand-serverd.service"
+	registryUnit   = "/etc/systemd/system/rsand-registry.service"
 )
 
 var BaseImage = baseImage(version.Version)
@@ -75,6 +76,7 @@ func Run(ctx context.Context, o Options) error {
 		{"the config directory", createConfigDir},
 		{"the data directory", createDataDir},
 		{"the Base Image", installBaseImage},
+		{"the inner Docker cache", installRegistryCache},
 		{"tmux for Sessions", installTmux},
 		{"the rsand-serverd service", func(ctx context.Context, o Options) error {
 			return installService(ctx, o, server, daemon)
@@ -317,6 +319,45 @@ func installBaseImage(ctx context.Context, o Options) error {
 		return command(ctx, o, "docker", "pull", BaseImage).Run()
 	}
 	return buildImage(ctx, o, base.Context, "-t", localBaseImage)
+}
+
+const registryService = `[Unit]
+Description=rsand inner Docker registry cache
+Requires=docker.service
+After=docker.service
+RequiresMountsFor=` + DataDir + `
+
+[Service]
+ExecStartPre=-/usr/bin/docker rm -f rsand-registry
+ExecStart=/usr/bin/docker run --rm --name rsand-registry -p 15000:5000 -v ` + DataDir + `/registry:/var/lib/registry -e REGISTRY_PROXY_REMOTEURL=https://registry-1.docker.io registry:2
+ExecStop=/usr/bin/docker stop rsand-registry
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
+`
+
+func installRegistryCache(ctx context.Context, o Options) error {
+	if err := os.MkdirAll(filepath.Join(DataDir, "registry"), 0o700); err != nil {
+		return err
+	}
+	if err := command(ctx, o, "docker", "pull", "registry:2").Run(); err != nil {
+		return err
+	}
+	changed, err := replaceFile(registryUnit, []byte(registryService), 0o644)
+	if err != nil {
+		return err
+	}
+	action := "start"
+	if changed {
+		action = "restart"
+	}
+	for _, args := range [][]string{{"daemon-reload"}, {"enable", "--quiet", "rsand-registry"}, {action, "rsand-registry"}} {
+		if err := command(ctx, o, "systemctl", args...).Run(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func installTmux(ctx context.Context, o Options) error {

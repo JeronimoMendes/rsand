@@ -63,6 +63,8 @@ type Config struct {
 	Runtime string
 	// RegistryCredentials authenticate pulls of private outer images.
 	RegistryCredentials map[string]serverconfig.Credentials
+	// RegistryMirror is nil for the Host cache, empty to disable mirrors, or an external URL.
+	RegistryMirror *string
 	// TmuxBinary is a static tmux, mounted into Sandboxes to run Sessions.
 	TmuxBinary string
 }
@@ -234,6 +236,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 		HostConfig: &container.HostConfig{
 			NetworkMode: container.NetworkMode(networkName(spec.Name)),
 			Runtime:     b.cfg.Runtime,
+			ExtraHosts:  []string{"rsand-registry:host-gateway"},
 			Mounts: []mount.Mount{
 				{Type: mount.TypeBind, Source: workspace, Target: "/workspace"},
 				{Type: mount.TypeBind, Source: dockerData, Target: "/var/lib/docker"},
@@ -407,8 +410,12 @@ func (b *Backend) registryAuth(image string) (string, error) {
 // and waits until the Sandbox user can reach it. A committed image may contain
 // stale pid files and containerd task directories.
 func (b *Backend) startDocker(ctx context.Context, id string) error {
+	if err := b.configureRegistryMirror(ctx, id); err != nil {
+		return err
+	}
 	if _, err := b.exec(ctx, id, sandboxUser, "docker", "info"); err == nil {
-		return nil
+		_, err = b.exec(ctx, id, "0", "sh", "-c", "kill -HUP $(cat /var/run/docker.pid)")
+		return err
 	}
 	ex, err := b.docker.ExecCreate(ctx, id, client.ExecCreateOptions{
 		User: "0",
@@ -435,6 +442,36 @@ func (b *Backend) startDocker(ctx context.Context, id string) error {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+func (b *Backend) configureRegistryMirror(ctx context.Context, id string) error {
+	raw, err := b.exec(ctx, id, "0", "sh", "-c", "mkdir -p /etc/docker; [ ! -f /etc/docker/daemon.json ] || cat /etc/docker/daemon.json")
+	if err != nil {
+		return err
+	}
+	config := map[string]any{}
+	if strings.TrimSpace(raw) != "" {
+		if err := json.Unmarshal([]byte(raw), &config); err != nil {
+			return fmt.Errorf("inner daemon.json: %w", err)
+		}
+		if config == nil {
+			config = map[string]any{}
+		}
+	}
+	switch {
+	case b.cfg.RegistryMirror == nil:
+		config["registry-mirrors"] = []string{"http://rsand-registry:15000"}
+	case *b.cfg.RegistryMirror == "":
+		delete(config, "registry-mirrors")
+	default:
+		config["registry-mirrors"] = []string{*b.cfg.RegistryMirror}
+	}
+	data, err := json.Marshal(config)
+	if err != nil {
+		return err
+	}
+	_, err = b.exec(ctx, id, "0", "sh", "-c", `printf '%s\n' "$1" >/etc/docker/daemon.json`, "sh", string(data))
+	return err
 }
 
 // exec runs cmd in container id as user and returns its combined output,

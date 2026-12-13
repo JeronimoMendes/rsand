@@ -30,6 +30,8 @@ type Config struct {
 	AllowedRegistries []string
 	// RegistryCredentials are keyed by registry host, as in an image reference.
 	RegistryCredentials map[string]Credentials
+	// RegistryMirror is nil for the Host cache, empty to disable mirrors, or an external URL.
+	RegistryMirror *string
 }
 
 type file struct {
@@ -41,6 +43,7 @@ type file struct {
 	Memory              *string                `yaml:"memory"`
 	AllowedRegistries   []string               `yaml:"allowed_registries"`
 	RegistryCredentials map[string]Credentials `yaml:"registry_credentials"`
+	RegistryMirror      *string                `yaml:"registry_mirror"`
 }
 
 // Load reads path, filling in defaults for whatever it leaves out. A missing
@@ -73,6 +76,7 @@ func Load(path string) (Config, error) {
 	cfg.Limits.MaxSandboxes = f.MaxSandboxes
 	cfg.AllowedRegistries = f.AllowedRegistries
 	cfg.RegistryCredentials = f.RegistryCredentials
+	cfg.RegistryMirror = f.RegistryMirror
 	if err := cfg.validate(); err != nil {
 		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}

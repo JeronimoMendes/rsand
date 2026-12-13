@@ -35,7 +35,7 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return err
 		}
-		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage, RegistryCredentials: cfg.RegistryCredentials, TmuxBinary: *tmux})
+		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage, RegistryCredentials: cfg.RegistryCredentials, RegistryMirror: cfg.RegistryMirror, TmuxBinary: *tmux})
 		if err != nil {
 			return err
 		}

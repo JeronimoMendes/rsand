@@ -1,1 +1,5 @@
-{ "features": { "containerd-snapshotter": false }, "storage-driver": "overlay2" }
+{
+  "features": { "containerd-snapshotter": false },
+  "storage-driver": "overlay2",
+  "registry-mirrors": ["http://rsand-registry:15000"]
+}
