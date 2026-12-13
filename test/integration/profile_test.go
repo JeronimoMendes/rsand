@@ -25,16 +25,25 @@ func TestProfilePushCopiesFilesIntoNewSandbox(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "go", "build", "-o", bin, "../../cmd/rsand").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	home, project := t.TempDir(), t.TempDir()
-	base := ".profile-push-" + strings.ToLower(rand.Text())
-	skill := filepath.Join(home, base, "skills", "example")
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.MkdirTemp(home, ".rsand-profile-push-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(fixture) })
+	base := filepath.Base(fixture)
+	project := t.TempDir()
+	skill := filepath.Join(fixture, "skills", "example")
 	if err := os.MkdirAll(skill, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("pushed skill\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, base, "config"), []byte("pushed config\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(fixture, "config"), []byte("pushed config\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	yaml := "profile:\n  push: [~/" + base + "/skills, ~/" + base + "/config]\n"
@@ -42,7 +51,7 @@ func TestProfilePushCopiesFilesIntoNewSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(ctx, bin, "--server", testhost.Host(), "profile", "push")
-	cmd.Dir, cmd.Env = project, append(os.Environ(), "HOME="+home)
+	cmd.Dir = project
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("profile push: %v\n%s", err, out)
 	}
