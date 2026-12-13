@@ -58,6 +58,13 @@ func TestChoosingASandboxAndOwnership(t *testing.T) {
 	if _, err := peer.CreateSandbox(t.Context(), protocol.SandboxCreateParams{Name: "own-first"}, nil); protocol.CodeOf(err) != protocol.ErrNameTaken {
 		t.Fatalf("peer create: err = %v, want name_taken", err)
 	}
+	for origin, want := range map[string]protocol.ErrorCode{"own-first": protocol.ErrForbidden, "own-missing": protocol.ErrNotFound} {
+		p := protocol.SandboxCreateParams{Name: "own-fork", From: origin, Image: "not an image"}
+		if _, err := peer.CreateSandbox(t.Context(), p, nil); protocol.CodeOf(err) != want {
+			_ = peer.KillSandbox(t.Context(), p.Name)
+			t.Fatalf("peer create from %s: err = %v, want %s", origin, err, want)
+		}
+	}
 	seen, err := peer.ListSandboxes(t.Context())
 	if err != nil || slices.ContainsFunc(seen, func(s protocol.Sandbox) bool { return strings.HasPrefix(s.Name, "own-") }) {
 		t.Fatalf("peer list = %+v, %v", seen, err)

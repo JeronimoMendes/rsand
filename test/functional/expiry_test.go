@@ -1,9 +1,12 @@
 package functional_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/JeronimoMendes/rsand/internal/backend/memory"
+	"github.com/JeronimoMendes/rsand/internal/daemon"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
@@ -41,6 +44,37 @@ func TestTTLIsClampedOnCreateAndExtend(t *testing.T) {
 
 	if _, err := c.ExtendSandbox(ctx, protocol.SandboxExtendParams{Name: "nope"}); protocol.CodeOf(err) != protocol.ErrNotFound {
 		t.Fatalf("extend of a missing Sandbox: err = %v, want not_found", err)
+	}
+}
+
+func TestExtendReschedulesExpiryNotices(t *testing.T) {
+	ctx := t.Context()
+	backend := memory.New()
+	c, _ := connectBackend(t, daemon.Config{
+		Limits:              defaultLimits,
+		ExpiryNoticeOffsets: [2]time.Duration{2 * time.Second, time.Second},
+	}, backend)
+	original, err := c.CreateSandbox(ctx, protocol.SandboxCreateParams{Name: "extended", TTL: "4s"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := c.ExtendSandbox(ctx, protocol.SandboxExtendParams{Name: original.Name, TTL: "8s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Until(original.ExpiresAt))
+	if got := backend.Notices(original.Name); len(got) != 0 {
+		t.Fatalf("notices for original Expiry: %q", got)
+	}
+	for {
+		got := backend.Notices(original.Name)
+		if len(got) >= 2 || time.Now().After(updated.ExpiresAt) {
+			if len(got) != 2 || !strings.Contains(got[0], "expires in 2s") || !strings.Contains(got[1], "expires in 1s") {
+				t.Fatalf("notices for extended Expiry = %q, want 2s then 1s", got)
+			}
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

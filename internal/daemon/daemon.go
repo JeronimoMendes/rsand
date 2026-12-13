@@ -18,6 +18,7 @@ import (
 
 	"github.com/JeronimoMendes/rsand/internal/jsonrpc"
 	"github.com/JeronimoMendes/rsand/internal/peercred"
+	attachstream "github.com/JeronimoMendes/rsand/internal/stream"
 	"github.com/JeronimoMendes/rsand/protocol"
 )
 
@@ -46,6 +47,35 @@ type Backend interface {
 	// ListServices returns the Sandbox's services with published TCP ports,
 	// each port once per service and in ascending order.
 	ListServices(ctx context.Context, owner, name string) ([]protocol.Service, error)
+
+	// ListSessions lists a running Sandbox's Sessions.
+	ListSessions(ctx context.Context, owner, sandbox string) ([]protocol.Session, error)
+	// StartSession starts a detached Session, returning name_taken if one
+	// named spec.Name exists.
+	StartSession(ctx context.Context, owner, sandbox string, spec SessionSpec) (protocol.Session, error)
+	// AttachSession connects tty to a Session until the Session ends or
+	// tty.In does. Other clients and the Session keep running.
+	AttachSession(ctx context.Context, owner, sandbox, session string, tty TTY) error
+	// SessionHistory writes a Session's scrollback to w.
+	SessionHistory(ctx context.Context, owner, sandbox, session string, w io.Writer) error
+	// NotifySessions displays a notice to attached clients if the Sandbox and its Expiry still match.
+	NotifySessions(ctx context.Context, sandbox protocol.Sandbox, message string) error
+}
+
+type SessionSpec struct {
+	Name string
+	// Command runs in the Session; empty means the Sandbox user's shell.
+	Command []string
+	Size    attachstream.Size
+}
+
+// TTY is one client's terminal.
+type TTY struct {
+	In     io.Reader
+	Out    io.Writer
+	Term   string
+	Size   attachstream.Size
+	Resize <-chan attachstream.Size
 }
 
 // SandboxSpec is everything the Server decided about a new Sandbox.
@@ -53,7 +83,11 @@ type SandboxSpec struct {
 	Owner string
 	Name  string
 	// Image is an outer image the Server allowed, or empty for the Base Image.
-	Image     string
+	Image string
+	// Template is a named Template, exclusive with Image.
+	Template string
+	// From is a Sandbox to Fork, exclusive with Image and Template.
+	From      string
 	ExpiresAt time.Time
 	Resources protocol.Resources
 }
@@ -68,7 +102,9 @@ type Config struct {
 	// AllowedRegistries are the registries outer images may come from; nil
 	// allows any.
 	AllowedRegistries []string
-	Logger            *slog.Logger
+	// ExpiryNoticeOffsets defaults to 30 and 5 minutes when unset.
+	ExpiryNoticeOffsets [2]time.Duration
+	Logger              *slog.Logger
 }
 
 type Daemon struct {
@@ -85,11 +121,23 @@ func New(cfg Config, backend Backend) *Daemon {
 	if cfg.Capabilities == nil {
 		cfg.Capabilities = []protocol.Capability{}
 	}
+	if _, ok := backend.(TemplateBackend); ok && !slices.Contains(cfg.Capabilities, protocol.CapTemplates) {
+		cfg.Capabilities = append(slices.Clone(cfg.Capabilities), protocol.CapTemplates)
+	}
+	if _, ok := backend.(ProfileBackend); ok && !slices.Contains(cfg.Capabilities, protocol.CapProfilePush) {
+		cfg.Capabilities = append(slices.Clone(cfg.Capabilities), protocol.CapProfilePush)
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Daemon{cfg: cfg, backend: backend, log: log, creating: map[string]int{}}
+	offsets := cfg.ExpiryNoticeOffsets
+	if offsets == [2]time.Duration{} {
+		offsets = [2]time.Duration{30 * time.Minute, 5 * time.Minute}
+	}
+	d := &Daemon{cfg: cfg, backend: backend, log: log, creating: map[string]int{}}
+	d.timers.offsets, d.timers.notice = offsets, d.notice
+	return d
 }
 
 // Serve accepts connections on ln until it is closed.
@@ -123,11 +171,23 @@ func (d *Daemon) serveConn(ctx context.Context, conn *net.UnixConn) {
 		return
 	}
 	r := bufio.NewReader(conn)
-	first, _ := r.ReadBytes('\n')
-	var req protocol.Request
-	if json.Unmarshal(first, &req) == nil && req.Method == protocol.StreamDial {
-		d.dial(ctx, stream{r, conn}, req, u.Username, log)
+	first, err := r.ReadBytes('\n')
+	if err != nil {
 		return
+	}
+	var req protocol.Request
+	if json.Unmarshal(first, &req) == nil {
+		switch req.Method {
+		case protocol.StreamDial:
+			d.dial(ctx, stream{r, conn}, req, u.Username, log)
+			return
+		case protocol.StreamProfilePush:
+			d.profilePush(ctx, stream{r, conn}, req, u.Username, log)
+			return
+		case attachstream.MethodAttach:
+			d.attach(ctx, u.Username, log, conn, r, req)
+			return
+		}
 	}
 	log.Info("connected")
 	if err := jsonrpc.Serve(ctx, stream{io.MultiReader(bytes.NewReader(first), r), conn}, d.handler(u.Username, log)); err != nil {
@@ -200,6 +260,18 @@ func (d *Daemon) call(ctx context.Context, user, method string, params json.RawM
 			return nil, err
 		}
 		return d.extend(ctx, user, p)
+	case protocol.MethodSandboxSave, protocol.MethodTemplateList, protocol.MethodTemplateDelete:
+		return d.templateCall(ctx, user, method, params)
+	case protocol.MethodSessionList:
+		var p protocol.SandboxRef
+		if err := decode(params, &p); err != nil {
+			return nil, err
+		}
+		sessions, err := d.backend.ListSessions(ctx, user, p.Name)
+		if sessions == nil {
+			sessions = []protocol.Session{}
+		}
+		return protocol.SessionListResult{Sessions: sessions}, err
 	case protocol.MethodServiceList:
 		var p protocol.SandboxRef
 		if err := decode(params, &p); err != nil {

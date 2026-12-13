@@ -26,15 +26,16 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 	socket := root.Flags().String("socket", socketPath(), "Unix socket to listen on")
 	name := root.Flags().String("name", hostname, "the Server name reported to clients")
 	group := root.Flags().String("group", install.Group, "Unix group whose members are Users")
-	dataDir := root.Flags().String("data-dir", install.DataDir, "where Sandboxes keep their workspace and inner Docker data")
+	dataDir := root.Flags().String("data-dir", install.DataDir, "where the Server keeps Profiles, workspaces and inner Docker data")
 	baseImage := root.Flags().String("base-image", install.BaseImage, "the image Sandboxes are created from")
+	tmux := root.Flags().String("tmux", install.TmuxBinary, "a static tmux binary, mounted into Sandboxes to run Sessions")
 	configPath := root.Flags().String("config", serverconfig.DefaultPath, "the Server config file")
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
 		cfg, err := serverconfig.Load(*configPath)
 		if err != nil {
 			return err
 		}
-		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage, RegistryCredentials: cfg.RegistryCredentials})
+		backend, err := docker.New(docker.Config{DataDir: *dataDir, BaseImage: *baseImage, RegistryCredentials: cfg.RegistryCredentials, TmuxBinary: *tmux})
 		if err != nil {
 			return err
 		}
@@ -46,12 +47,13 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		d := daemon.New(daemon.Config{
-			Name:              *name,
-			Group:             *group,
-			Capabilities:      []protocol.Capability{protocol.CapServices},
-			Limits:            cfg.Limits,
-			AllowedRegistries: cfg.AllowedRegistries,
-			Logger:            log,
+			Name:                *name,
+			Group:               *group,
+			Capabilities:        []protocol.Capability{protocol.CapServices, protocol.CapFork},
+			Limits:              cfg.Limits,
+			AllowedRegistries:   cfg.AllowedRegistries,
+			ExpiryNoticeOffsets: cfg.ExpiryNoticeOffsets,
+			Logger:              log,
 		}, backend)
 		if err := d.Restore(ctx); err != nil {
 			return err

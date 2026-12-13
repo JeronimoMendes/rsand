@@ -69,4 +69,12 @@ func TestCreateListKillOnDocker(t *testing.T) {
 	if left := testhost.Run(t, "sudo", "find", "/var/lib/rsand/sandboxes", "-mindepth", "1", "-maxdepth", "1", "-name", name); left != "" {
 		t.Fatalf("data left on disk after kill: %s", left)
 	}
+	if left := sandboxNetworkID(t, name); left != "" {
+		t.Fatalf("Docker network left after kill: %s", left)
+	}
+}
+
+func sandboxNetworkID(t *testing.T, name string) string {
+	t.Helper()
+	return strings.TrimSpace(testhost.Run(t, "docker", "network", "ls", "--no-trunc", "--filter", "name=^rsand-"+name+"$", "--format", "{{.ID}}"))
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/JeronimoMendes/rsand/image/base"
+	"github.com/JeronimoMendes/rsand/image/tmux"
 	"github.com/JeronimoMendes/rsand/internal/serverconfig"
 	"github.com/JeronimoMendes/rsand/internal/version"
 )
@@ -29,6 +30,7 @@ const (
 	localBaseImage = "rsand/base:latest"
 	DataDir        = "/var/lib/rsand"
 	Socket         = "/run/rsand/rsand.sock"
+	TmuxBinary     = "/usr/lib/rsand/tmux"
 	sysboxVersion  = "0.7.2"
 	binDir         = "/usr/local/bin"
 	unitPath       = "/etc/systemd/system/rsand-serverd.service"
@@ -73,6 +75,7 @@ func Run(ctx context.Context, o Options) error {
 		{"the config directory", createConfigDir},
 		{"the data directory", createDataDir},
 		{"the Base Image", installBaseImage},
+		{"tmux for Sessions", installTmux},
 		{"the rsand-serverd service", func(ctx context.Context, o Options) error {
 			return installService(ctx, o, server, daemon)
 		}},
@@ -183,6 +186,13 @@ func createDataDir(ctx context.Context, o Options) error {
 	if err := os.MkdirAll(DataDir, 0o700); err != nil {
 		return err
 	}
+	if err := prepareDataFilesystem(ctx, o); err != nil {
+		return err
+	}
+	return os.MkdirAll(filepath.Join(DataDir, "profiles"), 0o700)
+}
+
+func prepareDataFilesystem(ctx context.Context, o Options) error {
 	fstab, err := os.ReadFile("/etc/fstab")
 	if err != nil {
 		return err
@@ -306,15 +316,40 @@ func installBaseImage(ctx context.Context, o Options) error {
 	if version.Version != "dev" {
 		return command(ctx, o, "docker", "pull", BaseImage).Run()
 	}
+	return buildImage(ctx, o, base.Context, "-t", localBaseImage)
+}
+
+func installTmux(ctx context.Context, o Options) error {
+	dir, err := os.MkdirTemp("", "rsand-tmux")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := buildImage(ctx, o, tmux.Context, "-o", "type=local,dest="+dir); err != nil {
+		return err
+	}
+	bin, err := os.ReadFile(filepath.Join(dir, "tmux"))
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(TmuxBinary), 0o755); err != nil {
+		return err
+	}
+	_, err = replaceFile(TmuxBinary, bin, 0o755)
+	return err
+}
+
+func buildImage(ctx context.Context, o Options, source fs.FS, args ...string) error {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
-	if err := tw.AddFS(base.Context); err != nil {
+	if err := tw.AddFS(source); err != nil {
 		return err
 	}
 	if err := tw.Close(); err != nil {
 		return err
 	}
-	cmd := command(ctx, o, "docker", "build", "-q", "-t", localBaseImage, "-")
+	argv := append(append([]string{"build", "-q"}, args...), "-")
+	cmd := command(ctx, o, "docker", argv...)
 	cmd.Stdin = &buf
 	cmd.Stdout = io.Discard
 	return cmd.Run()

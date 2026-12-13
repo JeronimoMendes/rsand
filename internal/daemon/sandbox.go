@@ -40,8 +40,28 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 	if err != nil {
 		return protocol.Sandbox{}, err
 	}
-	if err := d.checkImage(p.Image); err != nil {
-		return protocol.Sandbox{}, err
+	switch {
+	case p.Template != "" && p.Image != "":
+		return protocol.Sandbox{}, &protocol.Error{Code: protocol.CodeInvalidParams, Message: "template and image are mutually exclusive"}
+	case p.From != "":
+		if !slices.Contains(d.cfg.Capabilities, protocol.CapFork) {
+			return protocol.Sandbox{}, protocol.NewError(protocol.ErrUnsupported, "this Server doesn't support fork")
+		}
+		if !validName.MatchString(p.From) {
+			return protocol.Sandbox{}, protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+p.From)
+		}
+		p.Image, p.Template = "", ""
+	case p.Template != "":
+		if _, err := d.templates(); err != nil {
+			return protocol.Sandbox{}, err
+		}
+		if err := checkTemplateName(p.Template); err != nil {
+			return protocol.Sandbox{}, err
+		}
+	default:
+		if err := d.checkImage(p.Image); err != nil {
+			return protocol.Sandbox{}, err
+		}
 	}
 	release, err := d.reserve(ctx, owner)
 	if err != nil {
@@ -52,6 +72,8 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 		Owner:     owner,
 		Name:      p.Name,
 		Image:     p.Image,
+		Template:  p.Template,
+		From:      p.From,
 		ExpiresAt: expiresAt,
 		Resources: resources,
 	}
@@ -67,7 +89,7 @@ func (d *Daemon) create(ctx context.Context, owner string, p protocol.SandboxCre
 			continue
 		}
 		if err == nil || protocol.CodeOf(err) == protocol.ErrBootFailed {
-			d.timers.schedule(protocol.Sandbox{Owner: owner, Name: spec.Name, ExpiresAt: spec.ExpiresAt}, d.expire)
+			d.timers.schedule(s, d.expire)
 		}
 		switch {
 		case err == nil:
