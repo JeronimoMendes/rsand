@@ -136,8 +136,8 @@ func TestExpiryWithNoClientAndAcrossDaemonRestarts(t *testing.T) {
 
 	t.Cleanup(func() { _ = exec.Command("ssh", testhost.Host(), "sudo systemctl start rsand-serverd").Run() })
 	testhost.Run(t, "sudo", "systemctl", "stop", "rsand-serverd")
-	shortID := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", "{{.Id}}", "rsand-"+short))
-	testhost.Run(t, "docker", "stop", "rsand-"+long, "rsand-"+short)
+	shortID := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", "{{.Id}}", sandboxResource(short)))
+	testhost.Run(t, "docker", "stop", sandboxResource(long), sandboxResource(short))
 	time.Sleep(time.Until(shortExpiry.Add(2 * time.Second)))
 	since := strings.TrimSpace(testhost.Run(t, "date", "+%s.%N"))
 	testhost.Run(t, "sudo", "systemctl", "start", "rsand-serverd")
@@ -154,7 +154,7 @@ func TestExpiryWithNoClientAndAcrossDaemonRestarts(t *testing.T) {
 	if ttl := time.Until(s[long].ExpiresAt); ttl > 2*time.Hour || ttl < 110*time.Minute {
 		t.Fatalf("%s expires in %s after the restart, want the extended 2h", long, ttl)
 	}
-	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-"+long, "docker", "info")
+	testhost.Run(t, "docker", "exec", "-u", "rsand", sandboxResource(long), "docker", "info")
 	if got := attachedSandboxNetworkID(t, long); got != network {
 		t.Fatalf("%s is on network %s after Restart, want %s", long, got, network)
 	}

@@ -104,7 +104,7 @@ func New(cfg Config) (*Backend, error) {
 	return &Backend{cfg: cfg, docker: cli, phase: map[string]protocol.SandboxStatus{}, operations: map[string]bool{}}, nil
 }
 
-func containerName(name string) string { return "rsand-" + name }
+func resourceName(name string) string { return "rsand-" + name }
 
 func (b *Backend) sandboxDir(name string) string {
 	return filepath.Join(b.cfg.DataDir, "sandboxes", name)
@@ -221,7 +221,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 	}
 	pids := int64(4096)
 	res, err := b.docker.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Name: containerName(spec.Name),
+		Name: resourceName(spec.Name),
 		Config: &container.Config{
 			Image:    image,
 			Hostname: spec.Name,
@@ -235,7 +235,7 @@ func (b *Backend) createContainer(ctx context.Context, spec daemon.SandboxSpec, 
 			},
 		},
 		HostConfig: &container.HostConfig{
-			NetworkMode: container.NetworkMode(networkName(spec.Name)),
+			NetworkMode: container.NetworkMode(resourceName(spec.Name)),
 			Runtime:     b.cfg.Runtime,
 			ExtraHosts:  []string{registrycache.Host + ":" + b.cacheGateway.String()},
 			Mounts: []mount.Mount{
@@ -308,7 +308,7 @@ func (b *Backend) Restart(ctx context.Context, log *slog.Logger) error {
 
 func (b *Backend) restart(ctx context.Context, name string, start bool, log *slog.Logger) error {
 	if start {
-		if _, err := b.docker.ContainerStart(ctx, containerName(name), client.ContainerStartOptions{}); err != nil {
+		if _, err := b.docker.ContainerStart(ctx, resourceName(name), client.ContainerStartOptions{}); err != nil {
 			b.setPhase(name, protocol.StatusBootFailed)
 			return err
 		}
@@ -323,9 +323,10 @@ func (b *Backend) restart(ctx context.Context, name string, start bool, log *slo
 func (b *Backend) boot(ctx context.Context, name string, progress daemon.Progress) error {
 	b.setPhase(name, protocol.StatusBooting)
 	progress(protocol.StatusBooting, "starting Docker")
-	err := b.startDocker(ctx, containerName(name))
+	id := resourceName(name)
+	err := b.startDocker(ctx, id)
 	if err == nil {
-		err = b.runHook(ctx, containerName(name), progress)
+		err = b.runHook(ctx, id, progress)
 	}
 	if err != nil {
 		b.setPhase(name, protocol.StatusBootFailed)
@@ -619,7 +620,7 @@ func (b *Backend) DialSandbox(ctx context.Context, owner, name string, port int)
 	var addr netip.Addr
 	if c.NetworkSettings != nil {
 		networks := c.NetworkSettings.Networks
-		if n := networks[networkName(name)]; n != nil {
+		if n := networks[resourceName(name)]; n != nil {
 			addr = n.IPAddress
 		} else {
 			for _, n := range networks {
@@ -694,11 +695,11 @@ func (b *Backend) ListServices(ctx context.Context, owner, name string) ([]proto
 // destroy removes the Sandbox's container, network and data.
 func (b *Backend) destroy(ctx context.Context, name string, fork bool) error {
 	timeout := stopTimeout
-	_, err := b.docker.ContainerStop(ctx, containerName(name), client.ContainerStopOptions{Timeout: &timeout})
+	_, err := b.docker.ContainerStop(ctx, resourceName(name), client.ContainerStopOptions{Timeout: &timeout})
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return err
 	}
-	_, err = b.docker.ContainerRemove(ctx, containerName(name), client.ContainerRemoveOptions{Force: true})
+	_, err = b.docker.ContainerRemove(ctx, resourceName(name), client.ContainerRemoveOptions{Force: true})
 	if err != nil && !cerrdefs.IsNotFound(err) {
 		return err
 	}
@@ -710,7 +711,7 @@ func (b *Backend) destroy(ctx context.Context, name string, fork bool) error {
 }
 
 func (b *Backend) inspect(ctx context.Context, owner, name string) (container.InspectResponse, error) {
-	res, err := b.docker.ContainerInspect(ctx, containerName(name), client.ContainerInspectOptions{})
+	res, err := b.docker.ContainerInspect(ctx, resourceName(name), client.ContainerInspectOptions{})
 	if cerrdefs.IsNotFound(err) {
 		return container.InspectResponse{}, protocol.NewError(protocol.ErrNotFound, "no Sandbox named "+name)
 	}

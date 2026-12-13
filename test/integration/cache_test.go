@@ -16,7 +16,11 @@ import (
 )
 
 func TestInnerDockerCacheServesSecondSandbox(t *testing.T) {
-	const image = "busybox:1.36.1"
+	const (
+		image      = "busybox:1.36.1"
+		firstName  = "registry"
+		secondName = "cache-second"
+	)
 	connect := func(ctx context.Context) *client.Client {
 		t.Helper()
 		c, err := client.Connect(ctx, transport.SSH(testhost.Host()))
@@ -62,13 +66,13 @@ func TestInnerDockerCacheServesSecondSandbox(t *testing.T) {
 	}
 
 	first := connect(t.Context())
-	create(first, "registry")
-	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-registry", "docker", "pull", image)
-	if got := testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-registry", "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", registrycache.Mirror+"/v2/_catalog"); got != "404" {
+	create(first, firstName)
+	testhost.Run(t, "docker", "exec", "-u", "rsand", sandboxResource(firstName), "docker", "pull", image)
+	if got := testhost.Run(t, "docker", "exec", "-u", "rsand", sandboxResource(firstName), "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", registrycache.Mirror+"/v2/_catalog"); got != "404" {
 		t.Fatalf("cache catalog returned HTTP %s, want 404", got)
 	}
 	testhost.Run(t, "sudo", "test", "-d", "/var/lib/rsand/registry/docker/registry/v2/repositories/library/busybox")
-	if err := first.KillSandbox(t.Context(), "registry"); err != nil {
+	if err := first.KillSandbox(t.Context(), firstName); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,9 +80,9 @@ func TestInnerDockerCacheServesSecondSandbox(t *testing.T) {
 	testhost.Run(t, "sudo", "systemctl", "restart", "rsand-serverd", "rsand-registry")
 	waitForCache()
 	second := connect(t.Context())
-	create(second, "cache-second")
+	create(second, secondName)
 	cacheIP := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", registrycache.Container))
-	bridge := strings.TrimSpace(testhost.Run(t, "docker", "network", "inspect", "--format", `{{index .Options "com.docker.network.bridge.name"}}`, "rsand-cache-second"))
+	bridge := strings.TrimSpace(testhost.Run(t, "docker", "network", "inspect", "--format", `{{index .Options "com.docker.network.bridge.name"}}`, sandboxResource(secondName)))
 	rules := [][]string{
 		{"DOCKER-USER", "-s", cacheIP, "-p", "tcp", "--dport", "443", "-j", "REJECT"},
 		{"DOCKER-USER", "-i", bridge, "-p", "tcp", "--dport", "443", "-j", "REJECT"},
@@ -88,5 +92,5 @@ func TestInnerDockerCacheServesSecondSandbox(t *testing.T) {
 		t.Cleanup(func() { testhost.Run(t, append([]string{"sudo", "iptables", "-w", "-D"}, rule...)...) })
 	}
 
-	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-cache-second", "docker", "pull", image)
+	testhost.Run(t, "docker", "exec", "-u", "rsand", sandboxResource(secondName), "docker", "pull", image)
 }

@@ -39,7 +39,7 @@ func TestTemplates(t *testing.T) {
 	}
 	sh := func(name, user, script string) string {
 		t.Helper()
-		return testhost.Run(t, "docker", "exec", "-u", user, "rsand-"+name, "sh", "-c", script)
+		return testhost.Run(t, "docker", "exec", "-u", user, sandboxResource(name), "sh", "-c", script)
 	}
 	servicesUp := func(name string) string {
 		t.Helper()

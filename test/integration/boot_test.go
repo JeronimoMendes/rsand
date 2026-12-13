@@ -27,7 +27,7 @@ func TestBootHookRunsOnEveryStart(t *testing.T) {
 	}
 	name := regexp.MustCompile(`Created ([a-z]+-[a-z]+),`).FindStringSubmatch(string(out))[1]
 	t.Cleanup(func() { _ = exec.Command(bin, "kill", name, "--server", testhost.Host()).Run() })
-	ctr := "rsand-" + name
+	ctr := sandboxResource(name)
 
 	writeHook := func(body string) {
 		testhost.Run(t, "docker", "exec", "-u", "rsand", ctr, "sh", "-c",

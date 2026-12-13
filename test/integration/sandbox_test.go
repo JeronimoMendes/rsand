@@ -55,7 +55,7 @@ func TestCreateListKillOnDocker(t *testing.T) {
 		return size
 	}
 	before := listedSize()
-	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-"+name, "truncate", "-s", "1048576", "/workspace/size-test")
+	testhost.Run(t, "docker", "exec", "-u", "rsand", sandboxResource(name), "truncate", "-s", "1048576", "/workspace/size-test")
 	if got := listedSize() - before; got < 1048576 {
 		t.Fatalf("list size increased by %d bytes after adding a 1 MiB workspace file", got)
 	}
@@ -70,7 +70,7 @@ func TestCreateListKillOnDocker(t *testing.T) {
 		t.Fatalf("sandbox.get = %+v, %v", got, err)
 	}
 
-	inner := testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-"+name, "sh", "-c", "id -u && docker run --rm hello-world")
+	inner := testhost.Run(t, "docker", "exec", "-u", "rsand", sandboxResource(name), "sh", "-c", "id -u && docker run --rm hello-world")
 	if !strings.HasPrefix(inner, "1000\n") || !strings.Contains(inner, "Hello from Docker!") {
 		t.Fatalf("inner docker run hello-world as the Sandbox user:\n%s", inner)
 	}
@@ -90,7 +90,9 @@ func TestCreateListKillOnDocker(t *testing.T) {
 	}
 }
 
+func sandboxResource(name string) string { return "rsand-" + name }
+
 func sandboxNetworkID(t *testing.T, name string) string {
 	t.Helper()
-	return strings.TrimSpace(testhost.Run(t, "docker", "network", "ls", "--no-trunc", "--filter", "name=^rsand-"+name+"$", "--format", "{{.ID}}"))
+	return strings.TrimSpace(testhost.Run(t, "docker", "network", "ls", "--no-trunc", "--filter", "name=^"+sandboxResource(name)+"$", "--format", "{{.ID}}"))
 }

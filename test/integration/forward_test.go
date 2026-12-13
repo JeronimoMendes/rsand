@@ -28,7 +28,7 @@ func TestForwardReachesAnHTTPServerInTheSandbox(t *testing.T) {
 		t.Fatalf("rsand create: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command(bin, "kill", name, "--server", testhost.Host()).Run() })
-	testhost.Run(t, "docker", "exec", "-u", "rsand", "rsand-"+name, "docker", "run", "-d", "-p", "8000:8000", "busybox",
+	testhost.Run(t, "docker", "exec", "-u", "rsand", sandboxResource(name), "docker", "run", "-d", "-p", "8000:8000", "busybox",
 		"sh", "-c", "mkdir /www && echo hello from the Sandbox > /www/index.html && httpd -f -p 8000 -h /www")
 
 	local := freePort(t)

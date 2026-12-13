@@ -36,7 +36,7 @@ func TestSandboxNetworkIsolatesUsersAndTheHostButAllowsInternet(t *testing.T) {
 	}
 	run := func(t *testing.T, name string, args ...string) string {
 		t.Helper()
-		return testhost.Run(t, append([]string{"docker", "exec", "-u", "rsand", "rsand-" + name}, args...)...)
+		return testhost.Run(t, append([]string{"docker", "exec", "-u", "rsand", sandboxResource(name)}, args...)...)
 	}
 	owner := create(transport.SSH(testhost.Host()))
 	peer := create(testhost.As(testhost.Peer))
@@ -79,8 +79,9 @@ case "$code" in 7|28) ;; *) echo "access to the published Host service: curl exi
 
 func attachedSandboxNetworkID(t *testing.T, name string) string {
 	t.Helper()
-	format := `{{with index .NetworkSettings.Networks "rsand-` + name + `"}}{{if .IPAddress}}{{.NetworkID}}{{end}}{{end}}`
-	id := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", format, "rsand-"+name))
+	resource := sandboxResource(name)
+	format := `{{with index .NetworkSettings.Networks "` + resource + `"}}{{if .IPAddress}}{{.NetworkID}}{{end}}{{end}}`
+	id := strings.TrimSpace(testhost.Run(t, "docker", "inspect", "--format", format, resource))
 	if id == "" {
 		t.Fatalf("Sandbox %s has no address on its own Docker network", name)
 	}

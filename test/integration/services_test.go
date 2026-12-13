@@ -47,7 +47,7 @@ func TestForwardServiceOpensAPortPublishedByTheInnerCompose(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = exec.Command(bin, "kill", name, "--server", testhost.Host()).Run() })
 	web, dashboard := freePort(t), freePort(t)
-	testhost.Run(t, "docker", "exec", "-u", "rsand", "-w", "/workspace", "rsand-"+name, "sh", "-c",
+	testhost.Run(t, "docker", "exec", "-u", "rsand", "-w", "/workspace", sandboxResource(name), "sh", "-c",
 		`printf '%s' "$0" > compose.yaml && docker compose up -d`, fmt.Sprintf(compose, web, dashboard))
 
 	c, err := client.Connect(t.Context(), transport.SSH(testhost.Host()))

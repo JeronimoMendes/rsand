@@ -21,11 +21,9 @@ const (
 	labelNetwork = "rsand.sandbox"
 )
 
-func networkName(name string) string { return "rsand-" + name }
-
 func (b *Backend) createNetwork(ctx context.Context, name string) (string, error) {
 	hash := sha256.Sum256([]byte(name))
-	n, err := b.docker.NetworkCreate(ctx, networkName(name), client.NetworkCreateOptions{
+	n, err := b.docker.NetworkCreate(ctx, resourceName(name), client.NetworkCreateOptions{
 		Driver:     "bridge",
 		EnableIPv6: new(false),
 		Options: map[string]string{
@@ -38,7 +36,7 @@ func (b *Backend) createNetwork(ctx context.Context, name string) (string, error
 }
 
 func (b *Backend) removeSandboxNetwork(ctx context.Context, name string) error {
-	n, err := b.docker.NetworkInspect(ctx, networkName(name), client.NetworkInspectOptions{})
+	n, err := b.docker.NetworkInspect(ctx, resourceName(name), client.NetworkInspectOptions{})
 	if cerrdefs.IsNotFound(err) {
 		return nil
 	}
@@ -71,7 +69,7 @@ func (b *Backend) pruneNetworks(ctx context.Context, sandboxes []container.Summa
 	}
 	for _, n := range list.Items {
 		name := n.Labels[labelNetwork]
-		if !live[name] && n.Name == networkName(name) {
+		if !live[name] && n.Name == resourceName(name) {
 			if err := b.removeNetwork(ctx, n.ID); err != nil {
 				log.Warn("remove orphaned Sandbox network", "sandbox", name, "err", err)
 			}

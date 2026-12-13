@@ -70,7 +70,7 @@ func TestProfilePushCopiesFilesIntoNewSandbox(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	container := "rsand-" + s.Name
+	container := sandboxResource(s.Name)
 	defer testhost.Run(t, "docker", "exec", "-u", "1000", container, "sh", "-ec", `rm -rf "$HOME/$1"`, "sh", base)
 	got := testhost.Run(t, "docker", "exec", "-u", "1000", container, "sh", "-ec", `
 		cd "$HOME/$1"
@@ -118,7 +118,7 @@ func TestProfileIsSharedByOneUserAndSurvivesDestroy(t *testing.T) {
 	}
 	inSandbox := func(name, script string) string {
 		t.Helper()
-		return testhost.Run(t, "docker", "exec", "-u", "1000", "rsand-"+name, "sh", "-ec", script)
+		return testhost.Run(t, "docker", "exec", "-u", "1000", sandboxResource(name), "sh", "-ec", script)
 	}
 	marker := `"$HOME/.rsand-test-profile-` + rand.Text() + `"`
 	checkMarker := func(name string) {
