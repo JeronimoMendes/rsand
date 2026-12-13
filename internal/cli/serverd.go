@@ -26,7 +26,7 @@ func RsandServerd(args []string, stdout, stderr io.Writer) int {
 	socket := root.Flags().String("socket", socketPath(), "Unix socket to listen on")
 	name := root.Flags().String("name", hostname, "the Server name reported to clients")
 	group := root.Flags().String("group", install.Group, "Unix group whose members are Users")
-	dataDir := root.Flags().String("data-dir", install.DataDir, "where Sandboxes keep their workspace and inner Docker data")
+	dataDir := root.Flags().String("data-dir", install.DataDir, "where the Server keeps Profiles, workspaces and inner Docker data")
 	baseImage := root.Flags().String("base-image", install.BaseImage, "the image Sandboxes are created from")
 	tmux := root.Flags().String("tmux", install.TmuxBinary, "a static tmux binary, mounted into Sandboxes to run Sessions")
 	configPath := root.Flags().String("config", serverconfig.DefaultPath, "the Server config file")

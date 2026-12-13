@@ -176,6 +176,13 @@ func createDataDir(ctx context.Context, o Options) error {
 	if err := os.MkdirAll(DataDir, 0o700); err != nil {
 		return err
 	}
+	if err := prepareDataFilesystem(ctx, o); err != nil {
+		return err
+	}
+	return os.MkdirAll(filepath.Join(DataDir, "profiles"), 0o700)
+}
+
+func prepareDataFilesystem(ctx context.Context, o Options) error {
 	fstab, err := os.ReadFile("/etc/fstab")
 	if err != nil {
 		return err
