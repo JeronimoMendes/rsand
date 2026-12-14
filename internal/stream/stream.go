@@ -1,6 +1,6 @@
-// Package stream carries the attach stream between the rsand-server bridge and
-// the daemon: one JSON-RPC request and its response, then the Session's raw
-// terminal output from the daemon and framed input from the bridge.
+// Package stream carries attach and exec between the rsand-server bridge and
+// the daemon. Attach starts with a JSON-RPC exchange, then carries raw terminal
+// output from the daemon and framed input from the bridge.
 package stream
 
 import (

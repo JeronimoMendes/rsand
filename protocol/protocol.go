@@ -26,6 +26,9 @@ const (
 	// connection carries raw bytes to a port on the Sandbox's interface.
 	StreamDial = "dial"
 
+	// StreamExec runs one foreground command without a terminal or Session.
+	StreamExec = "exec"
+
 	// StreamProfilePush carries a tar archive after the request line. The
 	// Server responds once it has applied the archive or rejected the push.
 	StreamProfilePush = "profile.push"
@@ -41,6 +44,7 @@ const (
 	CapFork        Capability = "fork"
 	CapProfilePush Capability = "profile.push"
 	CapServices    Capability = "services"
+	CapExec        Capability = "exec"
 )
 
 type Hello struct {
@@ -135,6 +139,16 @@ type SandboxProgress struct {
 type SandboxExtendParams struct {
 	Name string `json:"name"`
 	TTL  string `json:"ttl,omitempty"`
+}
+
+// ExecParams identifies the Sandbox and the literal argv to run in it.
+type ExecParams struct {
+	Sandbox string   `json:"sandbox"`
+	Command []string `json:"command"`
+}
+
+type ExecResult struct {
+	ExitCode int `json:"exit_code"`
 }
 
 // DialParams names a port, or a service to resolve to its lowest published

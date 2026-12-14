@@ -49,6 +49,8 @@ brave-otter  running  7h58m0s     claude (0 attached)   812345678
 
 $ rsand attach                      # rejoin the claude Session
 $ rsand attach -- bash              # open a second Session next to it
+$ rsand exec brave-otter -- pwd     # run once, without starting a Session
+/workspace
 $ rsand forward 3000
 Forwarding localhost:3000 to port 3000 in brave-otter.
 
@@ -61,6 +63,13 @@ $ rsand create --from brave-otter   # Fork it
 $ rsand kill brave-otter
 Killed brave-otter.
 ```
+
+Use `rsand exec <sandbox> -- <cmd> [args...]` for scripts or one-off commands.
+It runs as the Sandbox user in `/workspace`, passes arguments literally, and
+streams stdin through EOF and stdout/stderr separately. The local exit status
+is the command's exit status. There is no detach or resume, and a lost SSH
+connection is not a guarantee that the command stopped. Use `attach` for a
+terminal and `attach --history` for Session scrollback. See the [exec protocol](protocol/README.md) for Server and transport details.
 
 ## Agent skill
 

@@ -96,7 +96,7 @@ func Rsand(args []string, stdout, stderr io.Writer) int {
 		},
 	}
 	list.Flags().BoolVar(&templates, "templates", false, "list shared Templates instead of Sandboxes")
-	root.AddCommand(list, createCmd(connect, attach, serverConfig, configuration), killCmd(connect), saveCmd(connect), attachCmd(connect, attach), extendCmd(connect, serverConfig), forwardCmd(serverTransport), profileCmd(connect, configuration))
+	root.AddCommand(list, createCmd(connect, attach, serverConfig, configuration), killCmd(connect), saveCmd(connect), attachCmd(connect, attach), execCmd(serverTransport), extendCmd(connect, serverConfig), forwardCmd(serverTransport), profileCmd(connect, configuration))
 	return execute(root, args, stdout, stderr)
 }
 

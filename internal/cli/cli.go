@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -49,6 +50,9 @@ func execute(root *cobra.Command, args []string, stdout, stderr io.Writer) int {
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 	if err := root.Execute(); err != nil {
+		if code, ok := errors.AsType[execStatus](err); ok {
+			return int(code)
+		}
 		_, _ = fmt.Fprintf(stderr, "%s: %v\n", root.Name(), err)
 		return 1
 	}

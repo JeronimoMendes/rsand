@@ -28,6 +28,8 @@ type Transport interface {
 	// Attach returns the command that carries an attach stream with args.
 	// With tty, the stream is a terminal and the command expects one.
 	Attach(ctx context.Context, tty bool, args ...string) *exec.Cmd
+	// Exec carries a command's stdio and exit status, without a terminal.
+	Exec(ctx context.Context, target protocol.ExecParams) *exec.Cmd
 }
 
 // SSH reaches the Server through an ~/.ssh/config alias or hostname.
@@ -69,6 +71,10 @@ func (c command) Control(ctx context.Context) (io.ReadWriteCloser, error) {
 
 func (c command) Attach(ctx context.Context, _ bool, args ...string) *exec.Cmd {
 	return c.cmd(ctx, append([]string{"attach"}, args...)...)
+}
+
+func (c command) Exec(ctx context.Context, target protocol.ExecParams) *exec.Cmd {
+	return c.cmd(ctx, append([]string{"exec", target.Sandbox, "--"}, target.Command...)...)
 }
 
 func (c command) cmd(ctx context.Context, args ...string) *exec.Cmd {

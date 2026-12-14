@@ -1,6 +1,6 @@
 ---
 name: rsand
-description: Manage remote rsand Sandboxes with the rsand CLI. Use when the user asks to create, list, extend, save, fork, forward ports from, read the output of, or kill an rsand Sandbox or Template, or mentions rsand.
+description: Manage remote rsand Sandboxes with the rsand CLI. Use when the user asks to create, list, extend, save, fork, forward ports from, run a command in, read the output of, or kill an rsand Sandbox or Template, or mentions rsand.
 ---
 
 # rsand
@@ -19,6 +19,7 @@ You have no TTY, so:
 
 - **Always name the Sandbox.** Without a name, rsand only picks one automatically when the user has exactly one, and otherwise needs a terminal picker. Get names from `rsand list`. Pass `--name` to `create` when you need a predictable name.
 - **Always pass `-d` to `create`.** Without it, `create` attaches, which needs a terminal.
+- **Use `rsand exec <sandbox> -- <cmd> [args...]` for one-off commands.** It runs in `/workspace` as the Sandbox user, without a Session. Pipe input or redirect from `/dev/null` if the command may read stdin. Stdout and stderr are separate, and the CLI returns the command's exit status. Use `sh -c` explicitly if you need remote shell syntax.
 - **Never run `rsand attach` without `--history`.** Joining a Session or starting one (`attach -- <cmd>`, `create -- <cmd>`) needs a terminal. Give the user the exact command to run themselves, e.g. `rsand attach brave-otter -- claude`.
 - **Run `rsand forward` in the background.** It blocks until stopped.
 
@@ -37,6 +38,7 @@ rsand takes the Server from `--server`, then `RSAND_SERVER`, then `default:` in 
 | ...from an image | `rsand create -d --name <name> --image <image>` |
 | Fork a Sandbox | `rsand create -d --name <name> --from <sandbox>` |
 | Set lifetime and limits | add `--ttl 24h`, `--cpu 2` or `--memory 4g` to `create` |
+| Run a foreground command without a terminal | `rsand exec <sandbox> -- <cmd> [args...]` |
 | Read a Session's scrollback | `rsand attach <sandbox> --history` |
 | Push back Expiry | `rsand extend <sandbox> --ttl 24h` |
 | Forward a port | `rsand forward <sandbox> 3000` or `rsand forward <sandbox> 8080:3000` |
